@@ -1,0 +1,28 @@
+# Phyllochron environment. Versions are the ones the code was tested with
+# (2026-12-14) unless marked otherwise.
+#   conda env create -f environment.yml && conda activate phyllochron
+# Gurobi needs a license: gurobipy's bundled license only covers models with
+# at most 2000 variables and constraints (enough for the smoke test). Academic
+# licenses are free: https://www.gurobi.com/academia/
+#
+# Preprocessing the AML .loom files (data/AML/Snakefile) also needs loompy,
+# numba and pyahocorasick. They were not tested and are left out so the pins
+# above resolve; add them with: conda install -c conda-forge loompy numba pyahocorasick
+name: phyllochron
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.10
+  - numpy=2.2.6
+  - scipy=1.15.3
+  - pandas=2.3.3
+  - networkx=3.4.2
+  - matplotlib-base=3.10
+  - seaborn=0.13.2
+  - snakemake=7.32.4
+  - pytest
+  - pip
+  - pip:
+      # 10.0.3 ran the published results; 11 and later also work.
+      - gurobipy==10.0.3
