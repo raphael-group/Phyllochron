@@ -3,10 +3,7 @@ import numpy as np
 import scipy.stats
 from scipy.stats import betabinom
 import pandas as pd
-import matplotlib.pyplot as plt
-import matplotlib as mpl
 import networkx as nx
-import seaborn as sns
 import argparse
 import sys
 import math
