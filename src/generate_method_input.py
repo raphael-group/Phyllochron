@@ -1,5 +1,6 @@
 import loompy as lp
 import numpy as np
+import json
 import pickle
 import pandas as pd
 import argparse 
@@ -198,8 +199,8 @@ def produce_readcount_input(args):
             vcf.write(f"{chrom},{ref},{alt},{pos},{pos},0," + ",".join([f'{int(tot-var)}:{int(var)}' for var,tot in zip(vs, ts)])+"\n")
 
 
-    with open(f'method_input/{patient_name}_data_size.pkl', 'wb') as f:
-        pickle.dump(size, f)
+    with open(f'method_input/{patient_name}_data_size.json', 'w') as f:
+        json.dump([int(n) for n in size], f)
 
 
 if __name__ == "__main__":
