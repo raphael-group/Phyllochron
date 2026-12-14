@@ -12,10 +12,14 @@ name: phyllochron
 channels:
   - conda-forge
   - bioconda
+  # Keeps the defaults channel out: with strict channel priority, mixing it
+  # with conda-forge makes the solve fail.
+  - nodefaults
 dependencies:
   - python=3.10
   - numpy=2.2.6
-  - scipy=1.15.3
+  # Tested with 1.15.3 from PyPI and 1.15.2; conda-forge has no 1.15.3 build.
+  - scipy=1.15.2
   - pandas=2.3.3
   - networkx=3.4.2
   - matplotlib-base=3.10
