@@ -149,4 +149,4 @@ The inputs come from the single-cell DNA sequencing of Morita et al. (2020), [Cl
 
 <a name="tests"></a>
 ## Tests
-`pytest -q tests` checks that the simulator regenerates the example and that Phyllochron, both longitudinal rules, the tree-search helpers and the likelihood-ratio test work on small inputs. It runs under gurobipy's bundled license. GitHub Actions runs it on every push (`.github/workflows/smoke-test.yml`).
+`pytest -q tests` checks that the simulator regenerates the example and that Phyllochron, both longitudinal rules, the tree-search helpers and the likelihood-ratio test work on small inputs. It also checks the longitudinal-violation metric that the simulation figures use (`src/longitudinal_violations.py`). It runs under gurobipy's bundled license. GitHub Actions runs it on every push (`.github/workflows/smoke-test.yml`).
