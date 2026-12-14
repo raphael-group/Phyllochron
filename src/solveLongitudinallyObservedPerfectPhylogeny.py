@@ -217,6 +217,7 @@ class solveLongitudinallyObservedPerfectPhylogeny():
         self.fnweight = np.log(fn) - np.log(1 - fp)
         
         # solution
+        self.solve_statuses = []  # Gurobi status of every MILP solved (gp.GRB.OPTIMAL == 2)
         self.solB = None
         self.solT_cell = None
         self.solT_mut = None
@@ -414,6 +415,7 @@ class solveLongitudinallyObservedPerfectPhylogeny():
 
         model.optimize()
         _check_solve_status(model)
+        self.solve_statuses.append(model.Status)
         solb = np.rint(np.reshape(list(model.getAttr('x', b).values()), (ncells, nclones)))
         soltau = np.rint(np.reshape(list(model.getAttr('x', tau).values()), (nclones, ntimepoints + 1)))
         soltaupred = np.rint(np.reshape(list(model.getAttr('x', tau_pred).values()), (nclones, ntimepoints + 1)))
@@ -537,7 +539,8 @@ class solveLongitudinallyObservedPerfectPhylogeny():
 
 
         curr_mapping = 0
-        for cell_id, row in df_binary.iterrows():
+        # timepoints is positional; cell labels need not be 0..n-1
+        for cell_pos, (cell_id, row) in enumerate(df_binary.iterrows()):
             if cell_id == 'root':
                 continue
 
@@ -571,7 +574,7 @@ class solveLongitudinallyObservedPerfectPhylogeny():
             solT_cell.add_edge(curr_node, cell_id)
             if mapped_mutations[curr_node] not in clone_prev.keys():
                 clone_prev[mapped_mutations[curr_node]] = defaultdict(int)
-            clone_prev[mapped_mutations[curr_node]][timepoints[cell_id]] += 1
+            clone_prev[mapped_mutations[curr_node]][timepoints[cell_pos]] += 1
         
         df_clone_prev = pd.DataFrame.from_dict(clone_prev, orient="index")
         timepoint = []
