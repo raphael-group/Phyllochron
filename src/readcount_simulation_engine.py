@@ -229,9 +229,11 @@ def main(args):
         assignments.extend(remaining_assignments)
         np.random.shuffle(assignments)
 
-        # Assign profiles
+        # Assign profiles: clone_idx indexes the clones alive at this timepoint
+        # (root + trivial_reduction_profile_map[tp]), not the global profile list.
+        clones_at_tp = [0] + trivial_reduction_profile_map[tp]
         for i, clone_idx in enumerate(assignments):
-            character_matrix[tp * ncells + i] = profiles[clone_idx]
+            character_matrix[tp * ncells + i] = profiles[clones_at_tp[clone_idx]]
         '''
         prob_clones = np.maximum(np.random.rand(len(trivial_reduction_profile_map[tp]) + 1), 0.05)
         normalized_prob_clones = prob_clones/prob_clones.sum()
