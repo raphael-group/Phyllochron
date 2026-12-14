@@ -78,6 +78,7 @@ def main(args):
         solver = solveLongitudinallyObservedPerfectPhylogeny(mutation_tree, timepoints=timepoints, df_total_readcounts=df_total_readcounts,
                                        df_variant_readcounts=df_variant_readcounts, fp=fp, fn=fn,
                                        ado_precision = ado, z=args.z, threshold=args.threshold, timelimit=args.time_limit, prefix=args.o, run_pp = run_pp, brute_force = args.brute_force_search, use_COMPASS_likelihood = args.run_compass_likelihood,
+                                       compass_seqerror=args.compass_seqerror,
                                        compass_assignment=compass_assignment, **search_options)
     else:
         solver = solveLongitudinallyObservedPerfectPhylogeny(mutation_tree, timepoints=timepoints, df_character_matrix=df_character_matrix,
@@ -118,6 +119,8 @@ if __name__ == "__main__":
     parser.add_argument('--mip-gap', type=float, help="relative MIP gap at which Gurobi stops (Gurobi's MIPGap); 0 proves optimality, as the likelihood-ratio test needs [Gurobi default, 1e-4]", default=None)
     parser.add_argument('--run-pp', type=str2bool, help='run Phyllochron without longitudinal constraints? (True/False)', default = False)
     parser.add_argument('--run-compass-likelihood', type=str2bool, help='run Phyllochron with COMPASS likelihood (True/False)', default = False)
+    parser.add_argument('--compass-seqerror', type=float, default=0.02,
+                        help="sequencing error rate in the COMPASS likelihood; use the value given to COMPASS's --seqerror [0.02, COMPASS's default]")
     parser.add_argument('--compass-assignment', type=str, help='file with COMPASS assignment likelihoods to optimize for')
 
     args = parser.parse_args(None if sys.argv[1:] else ['-h'])

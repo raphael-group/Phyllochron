@@ -46,7 +46,7 @@ def fit(args, mutation_tree, timepoints, df_total, df_variant, run_pp, prefix):
         mutation_tree, timepoints=timepoints, df_total_readcounts=df_total, df_variant_readcounts=df_variant,
         fp=args.a, fn=args.b, ado_precision=args.ado, z=args.z, threshold=args.threshold,
         timelimit=args.time_limit, threads=args.threads, prefix=prefix, run_pp=run_pp,
-        use_COMPASS_likelihood=args.run_compass_likelihood, mip_gap=args.mip_gap,
+        use_COMPASS_likelihood=args.run_compass_likelihood, compass_seqerror=args.compass_seqerror, mip_gap=args.mip_gap,
         longitudinal_rule=args.longitudinal_rule)
     solver.solveML_LA()
     optimal = all(status == gp.GRB.OPTIMAL for status in solver.solve_statuses)
@@ -142,6 +142,7 @@ if __name__ == "__main__":
     parser.add_argument('-b', type=float, default=0.001, help='false negative error rate [0.001]')
     parser.add_argument('--ado', type=float, default=15, help='precision parameter for ADO [15]')
     parser.add_argument('--run-compass-likelihood', type=str2bool, default=False, help='use the COMPASS likelihood (True/False)')
+    parser.add_argument('--compass-seqerror', type=float, default=0.02, help="sequencing error rate in the COMPASS likelihood [0.02]")
     parser.add_argument('--longitudinal-rule', choices=['theorem', 'definitions'], default='theorem', help='see phyllochron.py [theorem]')
     parser.add_argument('--mip-gap', type=float, default=0.0, help='relative MIP gap; keep 0 so both fits are optimal [0]')
     parser.add_argument('--time-limit', type=int, default=1800, help='time limit per fit in seconds [1800]')

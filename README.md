@@ -83,6 +83,7 @@ Alternatively, instead of readcount information, Phyllochron can also take in a 
       --time-limit TIME_LIMIT time limit for solver in seconds. Default is 1800 seconds
       --run-pp True|False  drop the longitudinal constraints (perfect phylogeny only). Default is False
       --run-compass-likelihood True|False  score cells with COMPASS's SNV likelihood instead of the beta-binomial model. Default is False
+      --compass-seqerror RATE  sequencing error rate in the COMPASS likelihood; give the value COMPASS ran with (--seqerror). Default is 0.02, COMPASS's default
       --compass-assignment FILE  maximize COMPASS's cell assignment probabilities (COMPASS/*_cellAssignmentProbs.tsv) instead of a read-count likelihood
       --longitudinal-rule theorem|definitions  see below. Default is theorem
       --mip-gap GAP  relative MIP gap at which Gurobi stops. Default is Gurobi's (1e-4); use 0 to prove optimality
