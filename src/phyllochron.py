@@ -9,8 +9,6 @@ Created on Wed August 28 2024
 import pandas as pd
 import sys
 import argparse
-import itertools
-import math
 import numpy as np
 import networkx as nx
 
@@ -60,10 +58,8 @@ def main(args):
     if args.mutation_tree is not None:
         # set index_col = False for simulations
         mutation_tree = pd.read_csv(f'{args.mutation_tree}', sep='\t', index_col = False).values
-        print(mutation_tree)
         if all(not isinstance(x, str) for x in mutation_tree.flatten()) == False:
             mutation_tree = pd.read_csv(f'{args.mutation_tree}', sep='\t', index_col = 0).values
-        print(mutation_tree)
     if args.t is not None:
         timepoints = pd.read_csv(f'{args.t}', index_col = 0)['timepoints'].values
     compass_assignment = None
@@ -75,17 +71,17 @@ def main(args):
     fn = args.b
     ado = args.ado
     run_pp = args.run_pp
-
-    print(args.brute_force_search)
+    search_options = dict(mip_gap=args.mip_gap, spr_search=args.spr_search, spr_max_iter=args.spr_max_iter,
+                          longitudinal_rule=args.longitudinal_rule)
 
     if args.r is not None:
         solver = solveLongitudinallyObservedPerfectPhylogeny(mutation_tree, timepoints=timepoints, df_total_readcounts=df_total_readcounts,
                                        df_variant_readcounts=df_variant_readcounts, fp=fp, fn=fn,
                                        ado_precision = ado, z=args.z, threshold=args.threshold, timelimit=args.time_limit, prefix=args.o, run_pp = run_pp, brute_force = args.brute_force_search, use_COMPASS_likelihood = args.run_compass_likelihood,
-                                       compass_assignment=compass_assignment)
+                                       compass_assignment=compass_assignment, **search_options)
     else:
         solver = solveLongitudinallyObservedPerfectPhylogeny(mutation_tree, timepoints=timepoints, df_character_matrix=df_character_matrix,
-                                        fp=fp, fn=fn, ado_precision = ado, z=args.z, threshold=args.threshold, timelimit=args.time_limit, prefix=args.o, run_pp = run_pp, brute_force = args.brute_force_search)
+                                        fp=fp, fn=fn, ado_precision = ado, z=args.z, threshold=args.threshold, timelimit=args.time_limit, prefix=args.o, run_pp = run_pp, brute_force = args.brute_force_search, **search_options)
         
     solver.solveML_LA()
     prefix = args.o
@@ -105,7 +101,13 @@ if __name__ == "__main__":
     parser.add_argument('-v', type=str, help='csv file with variant read count matrix')
     parser.add_argument('-t', type=str, help='csv file with timepoints associated with cells (in the same order that the cells appear in other input files)')
     parser.add_argument('--mutation-tree', type=str, help='csv file with mutation tree encoded by clone profile matrix')
-    parser.add_argument('--brute-force-search', type=str2bool, help='brute force search through tree space? (True/False)', default=False)
+    parser.add_argument('--brute-force-search', type=str2bool, help='also score every rooted tree on the mutations (one clone per mutation) and keep the best tree, the input tree included; practical up to about 6 mutations (True/False)', default=False)
+    parser.add_argument('--spr-search', type=str2bool, help='hill-climb from the best tree by subtree-prune-and-regraft moves on the clone tree; one MILP per neighbouring tree (True/False)', default=False)
+    parser.add_argument('--spr-max-iter', type=int, help='maximum number of SPR moves for --spr-search [10]', default=10)
+    parser.add_argument('--longitudinal-rule', choices=['theorem', 'definitions'], default='theorem',
+                        help="when a clone may first appear relative to its nearest present ancestor: 'theorem' (Theorem 4.2) requires it to appear "
+                             "no later than the ancestor's last sample; 'definitions' (the preprint's definitions and printed MILP) also allows the "
+                             "sample right after it [theorem]")
     parser.add_argument('-z', type=int, help='exact number of clones that must be present in the solution (optional)')
     parser.add_argument('--threshold', type=float, help='fractional threshold: minimum fraction of cells at a sample assigned to a clone for that clone to be present in that sample [0.05]', default=0.05)
     parser.add_argument('-a', type=float, help='false positive error rate [0.001]', default = 0.001)
@@ -113,6 +115,7 @@ if __name__ == "__main__":
     parser.add_argument('--ado', type=float, help='precision parameter for ADO', default=15)
     parser.add_argument('-o', type=str, help='output prefix', required=True)
     parser.add_argument('--time-limit', type=int, help='time limit in seconds [1800]', default = 1800)
+    parser.add_argument('--mip-gap', type=float, help="relative MIP gap at which Gurobi stops (Gurobi's MIPGap); 0 proves optimality, as the likelihood-ratio test needs [Gurobi default, 1e-4]", default=None)
     parser.add_argument('--run-pp', type=str2bool, help='run Phyllochron without longitudinal constraints? (True/False)', default = False)
     parser.add_argument('--run-compass-likelihood', type=str2bool, help='run Phyllochron with COMPASS likelihood (True/False)', default = False)
     parser.add_argument('--compass-assignment', type=str, help='file with COMPASS assignment likelihoods to optimize for')
