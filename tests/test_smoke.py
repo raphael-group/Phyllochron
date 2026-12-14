@@ -68,7 +68,7 @@ def test_phyllochron_on_example_subset(example_subset):
                '-t', str(example_subset['t']), '--mutation-tree', example_subset['tree'], '-o', str(prefix)], cwd=ROOT)
     assert 'Optimal solution found' in log.stdout
     objective = [line for line in log.stdout.splitlines() if line.startswith('Best objective')][-1]
-    assert float(objective.split()[2].rstrip(',')) == pytest.approx(464.8456, abs=1e-3)
+    assert float(objective.split()[2].rstrip(',')) == pytest.approx(451.7065, abs=1e-3)
     B = pd.read_csv(f'{prefix}_B.csv', index_col=0)
     assert (B.values == example_subset['truth'].values).mean() >= 0.98
     for suffix in ('_tree.newick', '_tree.dot', '_tree_edges.csv', '_clone_prev.csv'):
@@ -175,3 +175,19 @@ def _gained(tree):
         parents = [rows[j] for j in range(len(rows)) if rows[j] < r]
         gained.append(r - max(parents, key=len, default=frozenset()))
     return gained
+
+
+def test_presence_threshold_rounds_up():
+    from types import SimpleNamespace
+    solver = SimpleNamespace(threshold=0.05, sample_threshold=[100, 30, 10, 4414])
+    min_cells = solver_module.solveLongitudinallyObservedPerfectPhylogeny._min_cells
+    assert [min_cells(solver, t) for t in range(4)] == [5, 2, 1, 221]
+    solver.threshold = 0.001
+    assert min_cells(solver, 3) == 5
+
+
+def test_example_missing_entries_cover_all_columns():
+    R = pd.read_csv(f'{EXAMPLE}/{PRE}_total_readcounts.csv', index_col=0)
+    missing = R.values == 0
+    assert missing.sum() == 30            # floor(0.01 * 300 cells * 10 mutations), no repeats
+    assert (missing.sum(axis=0) > 0).sum() >= 8

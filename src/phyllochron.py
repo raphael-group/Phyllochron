@@ -109,7 +109,7 @@ if __name__ == "__main__":
                              "no later than the ancestor's last sample; 'definitions' (the preprint's definitions and printed MILP) also allows the "
                              "sample right after it [theorem]")
     parser.add_argument('-z', type=int, help='exact number of clones that must be present in the solution (optional)')
-    parser.add_argument('--threshold', type=float, help='fractional threshold: minimum fraction of cells at a sample assigned to a clone for that clone to be present in that sample [0.05]', default=0.05)
+    parser.add_argument('--threshold', type=float, help='fractional threshold: minimum fraction of cells at a sample assigned to a clone for that clone to be present in that sample, rounded up to whole cells; 1 means at least one cell [0.05]', default=0.05)
     parser.add_argument('-a', type=float, help='false positive error rate [0.001]', default = 0.001)
     parser.add_argument('-b', type=float, help='false negative error rate [0.001]', default = 0.001)
     parser.add_argument('--ado', type=float, help='precision parameter for ADO', default=15)

@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import networkx as nx
 import itertools
+import math
 from scipy.stats import betabinom
 from scipy.special import gammaln, logsumexp
 from collections import defaultdict
@@ -222,6 +223,15 @@ class solveLongitudinallyObservedPerfectPhylogeny():
         self.solT_cell = None
         self.solT_mut = None
 
+    def _min_cells(self, t):
+        """Cells a clone needs in sample t to count as present (threshold != 1).
+
+        ceil(threshold * cells in t); the 1e-9 absorbs rounding, e.g.
+        0.05 * 100 = 5.000000000000001. threshold == 1 is handled separately and
+        means at least one cell.
+        """
+        return math.ceil(self.threshold * self.sample_threshold[t] - 1e-9)
+
     def _likelihood_matrix(self, tree, nclones):
         """L[r, i]: log-likelihood ratio of assigning cell i to clone r of `tree`."""
         ncells = int(self.ncells)
@@ -322,7 +332,7 @@ class solveLongitudinallyObservedPerfectPhylogeny():
                 if self.threshold == 1:
                     model.addConstr(c_t_sum >= tau[j,t + 1])
                 else:
-                    model.addConstr(c_t_sum >= int(self.threshold * self.sample_threshold[t]) * tau[j,t + 1])
+                    model.addConstr(c_t_sum >= self._min_cells(t) * tau[j,t + 1])
 
         for j in range(nclones):
             pres_bound = gp.LinExpr()
