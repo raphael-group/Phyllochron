@@ -408,7 +408,7 @@ rule phyllochron_AML_97:
     output:
       character_matrix="Phyllochron/AML-97_B.csv",
     shell:
-        "time a python ../../src/phyllochron.py -r {input.total_reads} -v {input.variant_reads} -t {input.timepoints} --mutation-tree {input.mutation_tree}"
+        "time python ../../src/phyllochron.py -r {input.total_reads} -v {input.variant_reads} -t {input.timepoints} --mutation-tree {input.mutation_tree}"
         " -o {params.output_prefix}  --threshold {params.threshold} -a {params.fp} -b {params.fn}"
         " 1> {log.std} 2> {log.err}"
 

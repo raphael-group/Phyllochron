@@ -17,6 +17,19 @@ from scipy.special import gammaln, logsumexp
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 import ete3
+import sys
+
+
+def _check_solve_status(model):
+    """Fail clearly if Gurobi found no solution; warn if it stopped before proving optimality."""
+    if model.SolCount == 0:
+        raise RuntimeError(f"Gurobi found no feasible solution (status {model.Status}); "
+                           "increase --time-limit or check the inputs.")
+    if model.Status != gp.GRB.OPTIMAL:
+        print(f"[WARNING] Gurobi stopped with status {model.Status} before proving optimality "
+              f"(MIP gap {model.MIPGap:.3g}). The solution written is the best found, not necessarily optimal.",
+              file=sys.stderr)
+
 
 class solveLongitudinallyObservedPerfectPhylogeny():
 
@@ -123,8 +136,10 @@ class solveLongitudinallyObservedPerfectPhylogeny():
         self.verbose = verbose
         self.run_pp = run_pp
         
-        self.fpweight = np.log(1 - fp) - np.log(fp)
-        self.fnweight = np.log(fn) - np.log(1 - fn)
+        # log-likelihood ratio (mutated vs. not) for an observed 1 and an observed 0
+        # P(1|mut) = 1-fn, P(1|not) = fp, P(0|mut) = fn, P(0|not) = 1-fp
+        self.fpweight = np.log(1 - fn) - np.log(fp)
+        self.fnweight = np.log(fn) - np.log(1 - fp)
         
         # solution
         # self.B = np.zeros((self.ncells, self.nmutations))
@@ -196,6 +211,7 @@ class solveLongitudinallyObservedPerfectPhylogeny():
         model.setParam(gp.GRB.Param.OptimalityTol, 1e-6)
 
         model.optimize()
+        _check_solve_status(model)
 
         solb = np.rint(np.reshape(model.getAttr('x', b).values(), (ncells, nclones)))
         soltau = np.rint(np.reshape(model.getAttr('x', tau).values(), (nclones, ntimepoints)))
@@ -646,6 +662,7 @@ class solveLongitudinallyObservedPerfectPhylogeny():
             model.setParam(gp.GRB.Param.OptimalityTol, 1e-6)
             
             model.optimize()
+            _check_solve_status(model)
             solb = np.rint(np.reshape(list(model.getAttr('x', b).values()), (ncells, nclones)))
             soltau = np.rint(np.reshape(list(model.getAttr('x', tau).values()), (nclones, ntimepoints + 1)))
             soltaupred = np.rint(np.reshape(list(model.getAttr('x', tau_pred).values()), (nclones, ntimepoints + 1)))

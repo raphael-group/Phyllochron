@@ -16,6 +16,16 @@ import networkx as nx
 
 from solveLongitudinallyObservedPerfectPhylogeny import solveLongitudinallyObservedPerfectPhylogeny
 
+def str2bool(value):
+    """Parse True/False flag values; argparse's type=bool treats any non-empty string (even 'False') as True."""
+    if isinstance(value, bool):
+        return value
+    if value.lower() in ('true', 't', 'yes', 'y', '1'):
+        return True
+    if value.lower() in ('false', 'f', 'no', 'n', '0'):
+        return False
+    raise argparse.ArgumentTypeError(f"expected True or False, got '{value}'")
+
 def tree_to_newick(T, root=None):
     if root is None:
         roots = list(filter(lambda p: p[1] == 0, T.in_degree()))
@@ -71,11 +81,11 @@ def main(args):
     if args.r is not None:
         solver = solveLongitudinallyObservedPerfectPhylogeny(mutation_tree, timepoints=timepoints, df_total_readcounts=df_total_readcounts,
                                        df_variant_readcounts=df_variant_readcounts, fp=fp, fn=fn,
-                                       ado_precision = ado, z=args.z, threshold=args.threshold, prefix=args.o, run_pp = run_pp, brute_force = args.brute_force_search, use_COMPASS_likelihood = args.run_compass_likelihood,
+                                       ado_precision = ado, z=args.z, threshold=args.threshold, timelimit=args.time_limit, prefix=args.o, run_pp = run_pp, brute_force = args.brute_force_search, use_COMPASS_likelihood = args.run_compass_likelihood,
                                        compass_assignment=compass_assignment)
     else:
         solver = solveLongitudinallyObservedPerfectPhylogeny(mutation_tree, timepoints=timepoints, df_character_matrix=df_character_matrix,
-                                        fp=fp, fn=fn, ado_precision = ado, z=args.z, threshold=args.threshold, prefix=args.o, run_pp = run_pp, brute_force = args.brute_force_search)
+                                        fp=fp, fn=fn, ado_precision = ado, z=args.z, threshold=args.threshold, timelimit=args.time_limit, prefix=args.o, run_pp = run_pp, brute_force = args.brute_force_search)
         
     solver.solveML_LA()
     prefix = args.o
@@ -95,16 +105,16 @@ if __name__ == "__main__":
     parser.add_argument('-v', type=str, help='csv file with variant read count matrix')
     parser.add_argument('-t', type=str, help='csv file with timepoints associated with cells (in the same order that the cells appear in other input files)')
     parser.add_argument('--mutation-tree', type=str, help='csv file with mutation tree encoded by clone profile matrix')
-    parser.add_argument('--brute-force-search', type=bool, help='brute force search through tree space?')
-    parser.add_argument('-z', type=int, help='threshold representing the number of clones present in the data')
-    parser.add_argument('--threshold', type=float, help='fractional threshold representing the minimum number of cells at a sample assigned to a clone for that clone to be present in that sample')
+    parser.add_argument('--brute-force-search', type=str2bool, help='brute force search through tree space? (True/False)', default=False)
+    parser.add_argument('-z', type=int, help='exact number of clones that must be present in the solution (optional)')
+    parser.add_argument('--threshold', type=float, help='fractional threshold: minimum fraction of cells at a sample assigned to a clone for that clone to be present in that sample [0.05]', default=0.05)
     parser.add_argument('-a', type=float, help='false positive error rate [0.001]', default = 0.001)
     parser.add_argument('-b', type=float, help='false negative error rate [0.001]', default = 0.001)
     parser.add_argument('--ado', type=float, help='precision parameter for ADO', default=15)
     parser.add_argument('-o', type=str, help='output prefix', required=True)
     parser.add_argument('--time-limit', type=int, help='time limit in seconds [1800]', default = 1800)
-    parser.add_argument('--run-pp', type=bool, help='run Phyllochron without longitudinal constraints?', default = False)
-    parser.add_argument('--run-compass-likelihood', type=bool, help='run Phyllochron with COMPASS likelihood', default = False)
+    parser.add_argument('--run-pp', type=str2bool, help='run Phyllochron without longitudinal constraints? (True/False)', default = False)
+    parser.add_argument('--run-compass-likelihood', type=str2bool, help='run Phyllochron with COMPASS likelihood (True/False)', default = False)
     parser.add_argument('--compass-assignment', type=str, help='file with COMPASS assignment likelihoods to optimize for')
 
     args = parser.parse_args(None if sys.argv[1:] else ['-h'])
