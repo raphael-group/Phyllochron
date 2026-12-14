@@ -118,16 +118,20 @@ def main(args):
     for (u,v) in random_tree.edges():
         for tp in range(t):
             random_lifespan_tree.add_edge(f"{u}_{tp}", f"{v}_{tp}")
-        for tp in range(t - 1):
-            random_lifespan_tree.add_edge(f"{u}_{tp}", f"{v}_{tp+1}")
+        # 'definitions' lets a child clone first appear one sample after its
+        # parent's last; 'theorem' (Theorem 4.2) requires the parent to be
+        # present when the child first appears.
+        if args.longitudinal_rule == 'definitions':
+            for tp in range(t - 1):
+                random_lifespan_tree.add_edge(f"{u}_{tp}", f"{v}_{tp+1}")
 
-    # Randomly delete edges w/ probability p s.t. resulting graph is LC
-    def delete_nodes_with_connectivity(G, p):
+    # Randomly delete nodes w/ probability p s.t. the resulting lifespans are valid
+    def delete_nodes_with_connectivity(G, p, max_attempts=100000):
         # Make a copy of the graph to avoid modifying the original
         G_copy = G.copy()
         
         # Keep trying until we get a single connected component after node deletions
-        while True:
+        for attempt in range(max_attempts):
             # Generate a list of nodes to delete with probability p
             nodes_to_delete = [node for node in G_copy.nodes if np.random.random() < p]
             
@@ -165,7 +169,8 @@ def main(args):
             # Check if the resulting graph is strongly connected
             if isValid and len(nodes_to_delete) > 0 and is_reachable_from_single_root(G_temp):
                 return G_temp  # Return the modified graph if it's still strongly connected
-            
+
+        raise RuntimeError(f"no valid set of clone lifespans found in {max_attempts} attempts; try another --sd")
 
 
     print(len(random_lifespan_tree.nodes()))
@@ -193,7 +198,7 @@ def main(args):
             # Sample random probabilities for all clones
             prob_clones = np.random.rand(n_clones)
 
-            # Set chosen low-probability clone to exactly 0.1
+            # The chosen rare clone gets exactly proportion_rare (0.05)
             prob_clones[low_prob_idx] = 0.0  # temporarily set to zero
 
             # Apply minimum threshold to remaining clones
@@ -201,7 +206,7 @@ def main(args):
                 if idx != low_prob_idx:
                     prob_clones[idx] = max(prob_clones[idx], proportion_rare)
 
-            # Normalize remaining clones to sum to (1 - 0.1)
+            # Normalize remaining clones to sum to (1 - proportion_rare)
             prob_clones /= prob_clones.sum()
             prob_clones *= (1.0 - proportion_rare)
 
@@ -368,6 +373,10 @@ if __name__ == "__main__":
   parser.add_argument('--profiles', type=str, help='filepath of the clone profiles csv file')
   parser.add_argument('--nmutations', type=int, help='number of somatic mutations sequenced')
   parser.add_argument('-o', type=str, help='filepath of output files')
+  parser.add_argument('--longitudinal-rule', choices=['definitions', 'theorem'], default='definitions',
+                      help="when a clone may first appear relative to its parent: 'definitions' also allows the sample right after "
+                           "the parent's last (used for the published simulations); 'theorem' requires the parent to be present "
+                           "(matches phyllochron.py's default) [definitions]")
 
   args = parser.parse_args(None if sys.argv[1:] else ['-h']) 
   main(args)
