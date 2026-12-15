@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import networkx as nx
 import itertools
+import math
 from scipy.stats import betabinom
 from scipy.special import gammaln, logsumexp
 from collections import defaultdict
@@ -120,7 +121,7 @@ def _check_solve_status(model):
 class solveLongitudinallyObservedPerfectPhylogeny():
 
     def __init__(self, mutation_tree, timepoints = None, df_character_matrix = None, df_total_readcounts = None, df_variant_readcounts = None, snp_list = [],
-                 fp = None, fn = None, ado_precision = 15, z = None, threshold = 1, threads = 1, timelimit = 1800, verbose = True, prefix=None, run_pp = False, brute_force = False, use_COMPASS_likelihood = False, compass_assignment=None,
+                 fp = None, fn = None, ado_precision = 15, z = None, threshold = 1, threads = 1, timelimit = 1800, verbose = True, prefix=None, run_pp = False, brute_force = False, use_COMPASS_likelihood = False, compass_assignment=None, compass_seqerror=0.02,
                  mip_gap = None, spr_search = False, spr_max_iter = 10, longitudinal_rule = 'theorem'):
 
         self.mutation_tree = mutation_tree
@@ -171,6 +172,7 @@ class solveLongitudinallyObservedPerfectPhylogeny():
         self.run_pp = run_pp
         self.brute_force = brute_force
         self.use_COMPASS_likelihood = use_COMPASS_likelihood
+        self.compass_seqerror = compass_seqerror
         
         self.compass_assignment = None
         if compass_assignment is not None:
@@ -189,7 +191,11 @@ class solveLongitudinallyObservedPerfectPhylogeny():
                     variant_reads = df_variant_readcounts.loc[cell][mutation]
 
                     if self.use_COMPASS_likelihood:
-                        coeff = solveLongitudinallyObservedPerfectPhylogeny.compute_SNV_loglikelihoods(1, 1, total_reads - variant_reads,  variant_reads, cell_idx, 0.01, 0.01, 1)[0][0] - solveLongitudinallyObservedPerfectPhylogeny.compute_SNV_loglikelihoods(2, 0, total_reads - variant_reads,  variant_reads, cell_idx, 0.01, 0.01, 1)[0][0]
+                        # heterozygous (1 ref, 1 alt copy) minus homozygous reference (2 ref copies)
+                        snv_ll = solveLongitudinallyObservedPerfectPhylogeny.compute_SNV_loglikelihoods
+                        ref_reads = total_reads - variant_reads
+                        coeff = (snv_ll(1, 1, ref_reads, variant_reads, cell_idx, 0.01, 0.01, 1, compass_seqerror)[0][0]
+                                 - snv_ll(2, 0, ref_reads, variant_reads, cell_idx, 0.01, 0.01, 1, compass_seqerror)[0][0])
                         coeff_mat[cell_idx, mut_idx] = coeff
                         if not np.isfinite(coeff):
                             print(f"[WARNING] non-finite COMPASS log-likelihood for cell {cell}, mutation {mutation} "
@@ -221,6 +227,15 @@ class solveLongitudinallyObservedPerfectPhylogeny():
         self.solB = None
         self.solT_cell = None
         self.solT_mut = None
+
+    def _min_cells(self, t):
+        """Cells a clone needs in sample t to count as present (threshold != 1).
+
+        ceil(threshold * cells in t); the 1e-9 absorbs rounding, e.g.
+        0.05 * 100 = 5.000000000000001. threshold == 1 is handled separately and
+        means at least one cell.
+        """
+        return math.ceil(self.threshold * self.sample_threshold[t] - 1e-9)
 
     def _likelihood_matrix(self, tree, nclones):
         """L[r, i]: log-likelihood ratio of assigning cell i to clone r of `tree`."""
@@ -322,7 +337,7 @@ class solveLongitudinallyObservedPerfectPhylogeny():
                 if self.threshold == 1:
                     model.addConstr(c_t_sum >= tau[j,t + 1])
                 else:
-                    model.addConstr(c_t_sum >= int(self.threshold * self.sample_threshold[t]) * tau[j,t + 1])
+                    model.addConstr(c_t_sum >= self._min_cells(t) * tau[j,t + 1])
 
         for j in range(nclones):
             pres_bound = gp.LinExpr()
@@ -599,88 +614,52 @@ class solveLongitudinallyObservedPerfectPhylogeny():
         return solT_mut, solT_cell
 	
     @staticmethod
-    def compute_SNV_loglikelihoods(c_ref, c_alt, r, v, locus, dropout_rate_ref, dropout_rate_alt, n_cells):
-        def log_n_choose_k(n, k):
-            return gammaln(n + 1) - (gammaln(k + 1) + gammaln(n - k + 1))
-        # If homozygous, the copy number of the only allele is irrelevant for the allelic proportion
-        if (c_ref==0):
-            c_alt=1
-        elif (c_alt==0):
-            c_ref==1
+    def compute_SNV_loglikelihoods(c_ref, c_alt, r, v, locus, dropout_rate_ref, dropout_rate_alt, n_cells,
+                                   sequencing_error_rate=0.02, omega_hom=50.0, omega_het=8.0):
+        """COMPASS's SNV log-likelihood (Scores::compute_SNV_loglikelihoods, COMPASS 8238988).
 
+        c_ref, c_alt: copies of the reference and alternative allele; r, v: reference
+        and variant reads. Sums over every amplification configuration (k of the
+        c_ref reference copies and l of the c_alt alternative copies amplified,
+        not both zero), weighted by the allelic dropout probability. As in COMPASS
+        for SNVs, sequencing errors go both ways at sequencing_error_rate (COMPASS's
+        --seqerror, default 0.02) and the beta-binomial concentration is omega_hom
+        when only one allele is amplified, else omega_het. The read-count binomial
+        coefficient is left out, as in COMPASS. Returns per-cell arrays (all n_cells
+        equal, since r and v are scalars): log-likelihood, expected reference
+        dropouts, expected alternative dropouts.
+        """
+        # If homozygous, the copy number of the only allele is irrelevant for the
+        # allelic proportion. (COMPASS's second branch is a comparison, c_ref==1,
+        # so it does nothing; kept as is to match COMPASS.)
+        if c_ref == 0:
+            c_alt = 1
 
-        discretized_dropout_rate_ref = round(dropout_rate_ref * 1000)
-        discretized_dropout_rate_alt = round(dropout_rate_alt * 1000)
-        
+        dropout_rate_ref = round(dropout_rate_ref * 1000) / 1000.0
+        dropout_rate_alt = round(dropout_rate_alt * 1000) / 1000.0
+        log_all_dropout = np.log(1 - dropout_rate_ref ** c_ref * dropout_rate_alt ** c_alt)
 
-        dropout_rate_ref = discretized_dropout_rate_ref / 1000.0
-        dropout_rate_alt = discretized_dropout_rate_alt / 1000.0
-
-        likelihood_alleles_cells = [[] for _ in range((c_ref + 1) * (c_alt + 1) - 1)]
-        dropoutscores = [0.0] * n_cells
-
-        idx = 0
-        for k in range(c_ref):
+        configs, loglik = [], []
+        for k in range(c_ref + 1):
             for l in range(c_alt + 1):
                 if k == 0 and l == 0:
                     continue
-                            
-                seq_error_rates = [0.0] * n_cells
-                eps1 = 0.02 
-                eps2 = 0.06
-                omega = 50 if k == 0 or l == 0 else 8
-                
+                omega = omega_hom if (k == 0 or l == 0) else omega_het
+                f = l / (k + l) * (1 - sequencing_error_rate) + k / (k + l) * sequencing_error_rate
+                read_ll = (gammaln(v + omega * f) + gammaln(r + omega * (1 - f)) - gammaln(v + r + omega)
+                           - gammaln(omega * f) - gammaln(omega * (1 - f)) + gammaln(omega))
+                dropout_ll = (_log_n_choose_k(c_ref, k) + _log_n_choose_k(c_alt, l)
+                              + (c_ref - k) * np.log(dropout_rate_ref) + k * np.log(1 - dropout_rate_ref)
+                              + (c_alt - l) * np.log(dropout_rate_alt) + l * np.log(1 - dropout_rate_alt)
+                              - log_all_dropout)
+                configs.append((k, l))
+                loglik.append(read_ll + dropout_ll)
 
-                f = (1.0 * l / (k + l)) * (1 - eps2) + (1.0 * k / (k + l)) * eps1
-
-                for j in range(n_cells):
-                    ref_count = r
-                    alt_count = v
-                    likelihood_dropout = (gammaln(alt_count + omega * f) + 
-                                          gammaln(ref_count + omega * (1 - f)) - 
-                                          gammaln(alt_count + ref_count + omega) - 
-                                          gammaln(omega * f) - 
-                                          gammaln(omega * (1 - f)) + 
-                                          gammaln(omega))
-                    dropoutscores[j] = likelihood_dropout
-
-
-                likelihood_alleles_cells[idx] = [0.0] * n_cells
-                dropout_prob = (log_n_choose_k(c_ref, k) + log_n_choose_k(c_alt, l) + 
-                                (c_ref - k) * np.log(dropout_rate_ref) + 
-                                k * np.log(1 - dropout_rate_ref) + 
-                                (c_alt - l) * np.log(dropout_rate_alt) + 
-                                l * np.log(1 - dropout_rate_alt))
-                all_dropout_prob = (dropout_rate_ref ** c_ref) * (dropout_rate_alt ** c_alt)
-                dropout_prob -= np.log(1 - all_dropout_prob)
-
-                for j in range(n_cells):
-                    likelihood_alleles_cells[idx][j] = dropoutscores[j] + dropout_prob
-
-                idx += 1
-                
-        if c_alt == 0:
-            scores_cells = logsumexp(likelihood_alleles_cells[:-1], axis=0)
-        else:
-            scores_cells = logsumexp(likelihood_alleles_cells[:-2], axis=0)
-
-        dropoutsref = [0.0] * n_cells
-        dropoutsalt = [0.0] * n_cells
-
-        idx = 0
-        for k in range(c_ref):
-            for l in range(c_alt + 1):
-                if k == 0 and l == 0:
-                    continue
-
-                for j in range(n_cells):
-                    config_prob = np.exp(likelihood_alleles_cells[idx][j] - scores_cells[j])
-                    dropoutsref[j] += (c_ref - k) * config_prob
-                    dropoutsalt[j] += (c_alt - l) * config_prob
-
-                idx += 1
-
-        return scores_cells, dropoutsref, dropoutsalt
+        score = logsumexp(loglik)
+        weights = np.exp(np.array(loglik) - score)
+        dropouts_ref = float(sum(w * (c_ref - k) for w, (k, _) in zip(weights, configs)))
+        dropouts_alt = float(sum(w * (c_alt - l) for w, (_, l) in zip(weights, configs)))
+        return [score] * n_cells, [dropouts_ref] * n_cells, [dropouts_alt] * n_cells
     
     def writeDOT(self, dot_file, withcells=True):
         if withcells is True:
@@ -706,3 +685,7 @@ class solveLongitudinallyObservedPerfectPhylogeny():
                     output.write(f"\t{idx_dict[edge[0]]} -> {idx_dict[edge[1]]} [style=\"bold\"];\n")
 
             output.write(f'}}')
+
+
+def _log_n_choose_k(n, k):
+    return gammaln(n + 1) - gammaln(k + 1) - gammaln(n - k + 1)

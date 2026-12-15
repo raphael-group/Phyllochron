@@ -78,6 +78,7 @@ def main(args):
         solver = solveLongitudinallyObservedPerfectPhylogeny(mutation_tree, timepoints=timepoints, df_total_readcounts=df_total_readcounts,
                                        df_variant_readcounts=df_variant_readcounts, fp=fp, fn=fn,
                                        ado_precision = ado, z=args.z, threshold=args.threshold, timelimit=args.time_limit, prefix=args.o, run_pp = run_pp, brute_force = args.brute_force_search, use_COMPASS_likelihood = args.run_compass_likelihood,
+                                       compass_seqerror=args.compass_seqerror,
                                        compass_assignment=compass_assignment, **search_options)
     else:
         solver = solveLongitudinallyObservedPerfectPhylogeny(mutation_tree, timepoints=timepoints, df_character_matrix=df_character_matrix,
@@ -109,7 +110,7 @@ if __name__ == "__main__":
                              "no later than the ancestor's last sample; 'definitions' (the preprint's definitions and printed MILP) also allows the "
                              "sample right after it [theorem]")
     parser.add_argument('-z', type=int, help='exact number of clones that must be present in the solution (optional)')
-    parser.add_argument('--threshold', type=float, help='fractional threshold: minimum fraction of cells at a sample assigned to a clone for that clone to be present in that sample [0.05]', default=0.05)
+    parser.add_argument('--threshold', type=float, help='fractional threshold: minimum fraction of cells at a sample assigned to a clone for that clone to be present in that sample, rounded up to whole cells; 1 means at least one cell [0.05]', default=0.05)
     parser.add_argument('-a', type=float, help='false positive error rate [0.001]', default = 0.001)
     parser.add_argument('-b', type=float, help='false negative error rate [0.001]', default = 0.001)
     parser.add_argument('--ado', type=float, help='precision parameter for ADO', default=15)
@@ -118,6 +119,8 @@ if __name__ == "__main__":
     parser.add_argument('--mip-gap', type=float, help="relative MIP gap at which Gurobi stops (Gurobi's MIPGap); 0 proves optimality, as the likelihood-ratio test needs [Gurobi default, 1e-4]", default=None)
     parser.add_argument('--run-pp', type=str2bool, help='run Phyllochron without longitudinal constraints? (True/False)', default = False)
     parser.add_argument('--run-compass-likelihood', type=str2bool, help='run Phyllochron with COMPASS likelihood (True/False)', default = False)
+    parser.add_argument('--compass-seqerror', type=float, default=0.02,
+                        help="sequencing error rate in the COMPASS likelihood; use the value given to COMPASS's --seqerror [0.02, COMPASS's default]")
     parser.add_argument('--compass-assignment', type=str, help='file with COMPASS assignment likelihoods to optimize for')
 
     args = parser.parse_args(None if sys.argv[1:] else ['-h'])

@@ -55,7 +55,7 @@ Alternatively, instead of readcount information, Phyllochron can also take in a 
     * Example: `data/AML/method_input/AML-63_timepoints.csv`
 * A tab-delimited file, which has on each line a binary clone profile corresponding to the mutation profile assigned to all present clones.
     * The Snakefiles take this tree from COMPASS output (`COMPASS/*_nodes_genotypes.tsv`), which is not included in the repository. The simulator writes the true tree as `gt_tree_*.csv` (see the example below).
-* A fractional threshold `--threshold` representing the minimum proportion of cells at a sample assigned to a clone for that clone to be present in that sample. For example, `--threshold 0.10` means that at least 10% of cells in a sample must be assigned to a clone for it to be present in that sample.
+* A fractional threshold `--threshold` representing the minimum proportion of cells at a sample assigned to a clone for that clone to be present in that sample. For example, `--threshold 0.10` means that at least 10% of cells in a sample must be assigned to a clone for it to be present in that sample. The count is rounded up to whole cells (0.05 of 30 cells is 2 cells), and `--threshold 1` is a special case meaning at least one cell.
 
 
 <a name="Phyllochron"></a>
@@ -83,6 +83,7 @@ Alternatively, instead of readcount information, Phyllochron can also take in a 
       --time-limit TIME_LIMIT time limit for solver in seconds. Default is 1800 seconds
       --run-pp True|False  drop the longitudinal constraints (perfect phylogeny only). Default is False
       --run-compass-likelihood True|False  score cells with COMPASS's SNV likelihood instead of the beta-binomial model. Default is False
+      --compass-seqerror RATE  sequencing error rate in the COMPASS likelihood; give the value COMPASS ran with (--seqerror). Default is 0.02, COMPASS's default
       --compass-assignment FILE  maximize COMPASS's cell assignment probabilities (COMPASS/*_cellAssignmentProbs.tsv) instead of a read-count likelihood
       --longitudinal-rule theorem|definitions  see below. Default is theorem
       --mip-gap GAP  relative MIP gap at which Gurobi stops. Default is Gurobi's (1e-4); use 0 to prove optimality
@@ -101,7 +102,7 @@ Phyllochron writes `<prefix>_B.csv` (the genotype assigned to each cell), `<pref
     python src/phyllochron.py -r ${G}_total_readcounts.csv -v ${G}_variant_readcounts.csv -t ${G}_timepoints.csv \
         --mutation-tree simulations/ground_truth_rc/gt_tree_100_3_0.01_0.csv -o example/phyllochron
 
-This takes a few seconds with a full Gurobi license (the bundled license is too small for it). It reaches the proven optimum, log-likelihood 4509.4913; 99.3% of genotype entries match the truth. The instance was made with the simulator's settings in `simulations/config.yaml` (the Snakefile's `simulate` rule for n=100, t=3, error rate 0.01, seed 0). Run from `simulations/`:
+This takes a few seconds with a full Gurobi license (the bundled license is too small for it). It reaches the proven optimum, log-likelihood 4501.7280; 99.3% of genotype entries match the truth. The instance was made with the simulator's settings in `simulations/config.yaml` (the Snakefile's `simulate` rule for n=100, t=3, error rate 0.01, seed 0). Run from `simulations/`:
 
     python ../src/readcount_simulation_engine.py -t 3 --sd 0 -rd 30 --ado 15 --ncells 100 -o ground_truth_rc/ \
         --error-rate 0.01 --profiles adversarial_tree.csv --nmutations 10
@@ -149,4 +150,4 @@ The inputs come from the single-cell DNA sequencing of Morita et al. (2020), [Cl
 
 <a name="tests"></a>
 ## Tests
-`pytest -q tests` checks that the simulator regenerates the example and that Phyllochron, both longitudinal rules, the tree-search helpers and the likelihood-ratio test work on small inputs. It runs under gurobipy's bundled license. GitHub Actions runs it on every push (`.github/workflows/smoke-test.yml`).
+`pytest -q tests` checks that the simulator regenerates the example and that Phyllochron, both longitudinal rules, the tree-search helpers and the likelihood-ratio test work on small inputs. It also checks the longitudinal-violation metric that the simulation figures use (`src/longitudinal_violations.py`). It runs under gurobipy's bundled license. GitHub Actions runs it on every push (`.github/workflows/smoke-test.yml`).

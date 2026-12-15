@@ -262,12 +262,12 @@ def main(args):
             beta = (1-fp_error_rate) * ado
             variant_rc_matrix[r,c] = int(scipy.stats.betabinom.rvs(int(total_rc_matrix[r,c]), alpha, beta))
     
-    nmissing = math.floor(error_rate * og_character_matrix.shape[0] * og_character_matrix.shape[1])
-    selected_cell_indices = np.random.randint(og_character_matrix.shape[0], size=nmissing)
-    
-
-    #selected_character_indices = np.random.randint(og_character_matrix.shape[1], size=nmissing)
-    selected_character_indices = np.random.randint(low=3, high=7, size=nmissing)
+    # Missing data: error_rate of all (cell, mutation) entries, drawn without
+    # replacement over every column, get zero reads.
+    ncells_total, ncolumns = og_character_matrix.shape
+    nmissing = math.floor(error_rate * ncells_total * ncolumns)
+    missing_entries = np.random.choice(ncells_total * ncolumns, size=nmissing, replace=False)
+    selected_cell_indices, selected_character_indices = np.divmod(missing_entries, ncolumns)
     total_rc_matrix[selected_cell_indices, selected_character_indices] = 0
     variant_rc_matrix[selected_cell_indices, selected_character_indices] = 0
     df_total = pd.DataFrame(data=total_rc_matrix, index=list(range(t * ncells)), columns=mutation_names)
