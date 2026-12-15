@@ -11,22 +11,127 @@ import numpy as np
 import pandas as pd
 import networkx as nx
 import itertools
-from itertools import combinations
 from scipy.stats import betabinom
 from scipy.special import gammaln, logsumexp
 from collections import defaultdict
-from concurrent.futures import ProcessPoolExecutor
-import ete3
+import sys
+
+
+def _remove_duplicate_matrices(matrices):
+    """Drop repeated clone trees, keeping the first occurrence."""
+    unique, seen = [], set()
+    for matrix in matrices:
+        key = (matrix.shape, np.asarray(matrix, dtype=int).tobytes())
+        if key not in seen:
+            seen.add(key)
+            unique.append(matrix)
+    return unique
+
+
+def _enumerate_topologies(nmutations):
+    """Every rooted tree on the mutations, as a clone tree with one clone per mutation.
+
+    Row 0 is the normal clone; row n + 1 holds mutation n and all of its
+    ancestors. There are nmutations ** (nmutations - 1) trees.
+    """
+    if nmutations == 1:
+        undirected = [nx.empty_graph(1)]
+    else:
+        undirected = [nx.from_prufer_sequence(list(seq))
+                      for seq in itertools.product(range(nmutations), repeat=nmutations - 2)]
+    trees = []
+    for graph in undirected:
+        for root in range(nmutations):
+            directed = nx.bfs_tree(graph, root)
+            profiles = np.zeros((nmutations + 1, nmutations))
+            for n in directed.nodes():
+                profiles[n + 1, list(nx.ancestors(directed, n) | {n})] = 1
+            trees.append(profiles)
+    print(f"--brute-force-search: scoring {len(trees)} topologies on {nmutations} mutations", file=sys.stderr)
+    return trees
+
+
+def _spr_neighbours(tree):
+    """Clone trees one subtree-prune-and-regraft move away from `tree`.
+
+    A clone's parent is the clone whose mutations are the largest strict subset
+    of its own. A move cuts a clone (with its descendants) from its parent and
+    attaches it below any clone outside that subtree; every clone keeps the
+    mutations it gains. Rows stay in the same order, so the clone count is unchanged.
+    """
+    rows = [frozenset(np.flatnonzero(np.asarray(r) == 1)) for r in tree]
+    n = len(rows)
+    parent = []
+    for i in range(n):
+        best = None
+        for j in range(n):
+            if j != i and rows[j] < rows[i] and (best is None or len(rows[j]) > len(rows[best])):
+                best = j
+        parent.append(best)
+    gained = [rows[i] - (rows[parent[i]] if parent[i] is not None else frozenset()) for i in range(n)]
+    children = defaultdict(list)
+    for i in range(n):
+        children[parent[i]].append(i)
+
+    def subtree(i):
+        nodes, stack = set(), [i]
+        while stack:
+            u = stack.pop()
+            nodes.add(u)
+            stack.extend(children[u])
+        return nodes
+
+    neighbours = []
+    for prune in range(n):
+        if parent[prune] is None:
+            continue
+        below = subtree(prune)
+        for regraft in range(n):
+            if regraft in below or regraft == parent[prune]:
+                continue
+            new_parent = list(parent)
+            new_parent[prune] = regraft
+            new_rows = [None] * n
+
+            def build(i):
+                if new_rows[i] is None:
+                    above = build(new_parent[i]) if new_parent[i] is not None else frozenset()
+                    new_rows[i] = gained[i] | above
+                return new_rows[i]
+
+            new_tree = np.zeros_like(np.asarray(tree, dtype=float))
+            for i in range(n):
+                new_tree[i, sorted(build(i))] = 1
+            neighbours.append(new_tree)
+    return _remove_duplicate_matrices(neighbours)
+
+
+def _check_solve_status(model):
+    """Fail clearly if Gurobi found no solution; warn if it stopped before proving optimality."""
+    if model.SolCount == 0:
+        raise RuntimeError(f"Gurobi found no feasible solution (status {model.Status}); "
+                           "increase --time-limit or check the inputs.")
+    if model.Status != gp.GRB.OPTIMAL:
+        print(f"[WARNING] Gurobi stopped with status {model.Status} before proving optimality "
+              f"(MIP gap {model.MIPGap:.3g}). The solution written is the best found, not necessarily optimal.",
+              file=sys.stderr)
+
 
 class solveLongitudinallyObservedPerfectPhylogeny():
 
     def __init__(self, mutation_tree, timepoints = None, df_character_matrix = None, df_total_readcounts = None, df_variant_readcounts = None, snp_list = [],
-                 fp = None, fn = None, ado_precision = 15, z = None, threshold = 1, threads = 1, timelimit = 1800, verbose = True, prefix=None, run_pp = False, brute_force = False, use_COMPASS_likelihood = False, compass_assignment=None):
-        
+                 fp = None, fn = None, ado_precision = 15, z = None, threshold = 1, threads = 1, timelimit = 1800, verbose = True, prefix=None, run_pp = False, brute_force = False, use_COMPASS_likelihood = False, compass_assignment=None,
+                 mip_gap = None, spr_search = False, spr_max_iter = 10, longitudinal_rule = 'theorem'):
+
         self.mutation_tree = mutation_tree
-        
-        if prefix is not None:
-            self.prefix = prefix
+        self.prefix = prefix
+
+        if longitudinal_rule not in ('theorem', 'definitions'):
+            raise ValueError(f"longitudinal_rule must be 'theorem' or 'definitions', got {longitudinal_rule!r}")
+        self.longitudinal_rule = longitudinal_rule
+        self.mip_gap = mip_gap
+        self.spr_search = spr_search
+        self.spr_max_iter = spr_max_iter
 
         self.df_character_matrix = df_character_matrix
         self.timepoints = timepoints
@@ -38,7 +143,6 @@ class solveLongitudinallyObservedPerfectPhylogeny():
         for i in range(len(self.timepoints)):
             self.timepoint_cell_map[self.timepoints[i]].append(i)
 
-        count = 0
         # read count matrices
         self.df_total_readcounts = df_total_readcounts        
         self.df_variant_readcounts = df_variant_readcounts        
@@ -78,7 +182,6 @@ class solveLongitudinallyObservedPerfectPhylogeny():
             self.mutation_list = list(df_total_readcounts.columns)
             bb_alpha = fp * ado_precision
             bb_beta = (1 - fp) * ado_precision
-            omega = 8           
             coeff_mat = np.zeros((self.ncells, self.nmutations))
             for cell_idx, cell in enumerate(self.cell_list):
                 for mut_idx, mutation in enumerate(self.mutation_list):
@@ -88,24 +191,9 @@ class solveLongitudinallyObservedPerfectPhylogeny():
                     if self.use_COMPASS_likelihood:
                         coeff = solveLongitudinallyObservedPerfectPhylogeny.compute_SNV_loglikelihoods(1, 1, total_reads - variant_reads,  variant_reads, cell_idx, 0.01, 0.01, 1)[0][0] - solveLongitudinallyObservedPerfectPhylogeny.compute_SNV_loglikelihoods(2, 0, total_reads - variant_reads,  variant_reads, cell_idx, 0.01, 0.01, 1)[0][0]
                         coeff_mat[cell_idx, mut_idx] = coeff
-                        if np.isfinite(coeff) == False:
-                            print(variant_reads, total_reads, coeff)
-                        """
-                        if total_reads > 0:
-                            f = (variant_reads/total_reads) * (1-0.001) + ((total_reads-variant_reads)/total_reads) * 0.001
-                            alpha = f * omega
-                            beta = (1 - f) * omega
-
-                            # Null model: no mutation (f=0)
-
-                            log_prob_variant = betabinom.logpmf(variant_reads, total_reads, alpha, beta)
-                            log_prob_null = betabinom.logpmf(variant_reads, total_reads, 1, 1)
-                            
-                            coeff = log_prob_null - log_prob_variant 
-                            print(f, log_prob_variant, log_prob_null, variant_reads, total_reads)
-                            print(coeff)
-                            coeff_mat[cell_idx, mut_idx] = coeff
-                        """
+                        if not np.isfinite(coeff):
+                            print(f"[WARNING] non-finite COMPASS log-likelihood for cell {cell}, mutation {mutation} "
+                                  f"({variant_reads} variant of {total_reads} reads)", file=sys.stderr)
                     else:
                         if total_reads > 0:
                             coeff = betabinom.logpmf(variant_reads, total_reads,1,1) - betabinom.logpmf(variant_reads, total_reads, bb_alpha, bb_beta)
@@ -123,581 +211,274 @@ class solveLongitudinallyObservedPerfectPhylogeny():
         self.verbose = verbose
         self.run_pp = run_pp
         
-        self.fpweight = np.log(1 - fp) - np.log(fp)
-        self.fnweight = np.log(fn) - np.log(1 - fn)
+        # log-likelihood ratio (mutated vs. not) for an observed 1 and an observed 0
+        # P(1|mut) = 1-fn, P(1|not) = fp, P(0|mut) = fn, P(0|not) = 1-fp
+        self.fpweight = np.log(1 - fn) - np.log(fp)
+        self.fnweight = np.log(fn) - np.log(1 - fp)
         
         # solution
-        # self.B = np.zeros((self.ncells, self.nmutations))
+        self.solve_statuses = []  # Gurobi status of every MILP solved (gp.GRB.OPTIMAL == 2)
         self.solB = None
         self.solT_cell = None
         self.solT_mut = None
 
-    @staticmethod
-    def process_mutation_tree(mutation_tree, params):
-        # Unpack parameters
-        nclones, ncells, ntimepoints, self = params
+    def _likelihood_matrix(self, tree, nclones):
+        """L[r, i]: log-likelihood ratio of assigning cell i to clone r of `tree`."""
+        ncells = int(self.ncells)
         L = np.zeros((nclones, ncells))
-        
-        nmutations = nclones - 1
-        # Calculate likelihoods
         if self.coeff_mat is not None:
-            for r in range(nclones):
-                for cell in range(ncells):
-                    if self.compass_assignment is not None:
-                        L[r][cell] = np.log(max(1e-50, self.compass_assignment[cell,r]))
-                    else:
-                        L[r][cell] = np.dot(self.coeff_mat[cell], mutation_tree[r])
-        else:
             for cell in range(ncells):
                 for r in range(nclones):
-                    zero_elem = np.where(self.df_character_matrix.values[cell] == 0, 1, 0)
-                    one_elem = np.where(self.df_character_matrix.values[cell] == 1, 1, 0)
-                    L[r][cell] = self.fnweight * np.dot(zero_elem, mutation_tree[r]) + self.fpweight * np.dot(one_elem, mutation_tree[r])
+                    if self.compass_assignment is not None:
+                        L[r][cell] = np.log(max(1e-50, self.compass_assignment[cell, r]))
+                    else:
+                        L[r][cell] = np.dot(self.coeff_mat[cell], tree[r])
+        else:
+            for cell in range(ncells):
+                zero_elem = np.where(self.df_character_matrix.values[cell] == 0, 1, 0)
+                one_elem = np.where(self.df_character_matrix.values[cell] == 1, 1, 0)
+                for r in range(nclones):
+                    L[r][cell] = self.fnweight * np.dot(zero_elem, tree[r]) + self.fpweight * np.dot(one_elem, tree[r])
+        return L
 
+    def _solve_fixed_tree(self, tree, start=None):
+        """Solve the MILP for one clone tree (rows = clones, columns = mutations).
 
-
-        # Create the optimization model
-        model = gp.Model('solveLongitudinallyObservedPerfectPhylogeny')
-        model.setParam('TimeLimit', self.worklimit)
-
-        # Decision variables
-        b = model.addVars(ncells, nclones, vtype=gp.GRB.BINARY, name='b')
-        tau = model.addVars(nclones, ntimepoints, vtype=gp.GRB.BINARY, name='tau')
-        tau_pres = model.addVars(nclones, vtype=gp.GRB.BINARY, name='tau_pres')
-        tau_pred = model.addVars(nclones, ntimepoints, vtype=gp.GRB.BINARY, name='tau_pred')
-
-        for i in range(ncells):
-            b[i, 0].Start = 1
-            for j in range(1, nclones):
-                b[i, j].Start = 0
-        for t in range(ntimepoints):
-            tau[0, t].Start = 1
-            tau_pred[0, t].Start = 1
-            for j in range(1, nclones):
-                tau[j, t].Start = 0
-                tau_pred[j, t].Start = 0
-
-        # Add constraints
-        # (The constraints remain unchanged and should be added here)
-
-        # Set objective
-        obj_sum = gp.LinExpr()
-        for i in range(ncells):
-            for j in range(nclones):
-                obj_sum += L[j, i] * b[i, j]
-        
-        model.setObjective(obj_sum, gp.GRB.MAXIMIZE)
-
-        # Optimization settings
-        model.setParam(gp.GRB.Param.Threads, self.threads)
-        model.setParam(gp.GRB.Param.Method, 4)
-        model.setParam(gp.GRB.Param.FeasibilityTol, 1e-6)
-        model.setParam(gp.GRB.Param.IntFeasTol, 1e-6)
-        model.setParam(gp.GRB.Param.OptimalityTol, 1e-6)
-
-        model.optimize()
-
-        solb = np.rint(np.reshape(model.getAttr('x', b).values(), (ncells, nclones)))
-        soltau = np.rint(np.reshape(model.getAttr('x', tau).values(), (nclones, ntimepoints)))
-        soltaupred = np.rint(np.reshape(model.getAttr('x', tau_pred).values(), (nclones, ntimepoints)))
-
-        return model.ObjVal, {"b": solb, "tau": soltau, "tau_pred": soltaupred}, mutation_tree
-
-
-    def solveML_LA(self):
-
-
-        def make_all_trees(nodes):
-            # generate all pairwise combinations of nodes
-            edges =  [a for a in itertools.product(range(nodes), range(nodes))]
-
-            # use sets to lose..
-            # ..symmetric edges: (0,1), (1,0) => keep only (0,1) 
-            edges = list(set([tuple(set(e)) for e in edges]))
-            # ..and self-loops: (0,0)
-            edges = [e for e in edges if len(e)>1]
-
-            trees = []
-            # generate all graphs that have nodes-1 edges
-            for o in itertools.combinations(edges, nodes-1):
-                #make sure that all nodes are in the edgelist:
-                flattened = [item for sublist in o for item in sublist]
-
-                if len(set(flattened)) == nodes:
-                    G = nx.Graph()
-                    G.add_edges_from(o)
-                    # make sure all nodes are connected
-                    if len(list(nx.connected_components(G)))==1:
-                        trees.append(G)
-
-            return trees
-
-        def direct_edges(G, s):
-            directed_G = nx.DiGraph()
-            for u, v in nx.bfs_edges(G, s):
-                directed_G.add_edge(u, v)
-            return directed_G
-
-
+        Returns (objective, solution), where solution holds the b, tau and tau_pred values.
+        `start` is an earlier solution used as a warm start when it has the same shape.
+        """
         ntimepoints = int(self.ntimepoints)
-        nmutations = int(self.nmutations)
         ncells = int(self.ncells)
-        nclones = self.mutation_tree.shape[0]
-
+        nclones = tree.shape[0]
         if self.compass_assignment is not None:
             nclones = self.compass_assignment.shape[1]
 
-               
-        mutation_trees = []
-        if self.brute_force == True:
-            vertices = range(nclones - 1)
-            #topologies = [nx.DiGraph(edges) for edges in combinations(combinations(vertices, 2), nclones - 2) if nx.is_tree(nx.DiGraph(edges))]
-            #topologies = [tree for tree in topologies if all(tree.in_degree(n) <= 1 for n in tree.nodes)]
-            topologies = make_all_trees(nclones - 1)
-            all_topologies = []
-            for t in topologies:
-                for n in t.nodes():
-                    all_topologies.append(direct_edges(t, n))
-            all_topologies = [tree for tree in all_topologies if max(dict(tree.out_degree()).values()) == 2]
-            for top in all_topologies:
-                profiles = np.zeros((nclones, nmutations))
-                for n in top.nodes():
-                   predecessors = set(nx.ancestors(top, n)).union(set([n]))  # Use a set for faster lookup
-                   profiles[n+1] =  [1 if i in predecessors else 0 for i in range(nmutations)]
-                mutation_trees.append(profiles)            
-            
-        else:
-            mutation_trees.append(self.mutation_tree)
-        
-        AML99_tree = nx.DiGraph()
-        #AML99_tree.add_edges_from([(0,3), (3,1), (1,2), (1,6), (6,7), (7,8), (6,4), (6,5)])
-        #AML99_tree.add_edges_from([(0,2), (2,1), (2,3), (3,6), (6,4), (2,5)])
+        L = self._likelihood_matrix(tree, nclones)
 
-        #AML99_tree.add_edges_from([(4,2), (4,3), (2,1), (2,0)])
+        # pred_dict[r]: the clones whose mutations clone r contains (its possible
+        # ancestors), nearest first
+        pred_dict = defaultdict(list)
+        for r in range(nclones):
+            for r2 in range(nclones):
+                if r != r2:
+                    if np.all(tree[r][tree[r2] == 1] == 1):
+                        distance = np.linalg.norm(tree[r2] - tree[r], ord=1)
+                        pred_dict[r].append((r2, distance))
 
+        for k in pred_dict.keys():
+            pred_dict[k] = [x[0] for x in sorted(pred_dict[k], key=lambda x: x[1])]
 
-        def generate_perfect_phylogeny_matrix(graph):
-            root = [node for node, indegree in graph.in_degree() if indegree == 0][0]
-            normal_profile = np.zeros(len(graph.nodes()) - 1)
-            profiles = [normal_profile]
-            def rec_generation(curr_node, curr_profile, profiles):
-                profiles.append(curr_profile)
-                for child in list(graph.successors(curr_node)):
-                    new_profile = curr_profile.copy()
-                    new_profile[int(child)] = 1
-                    rec_generation(child, new_profile, profiles)
-                    
-            f_profile = normal_profile.copy()
-            #f_profile[int(root)] = 1
-            rec_generation(root, f_profile, profiles)
-            matrix = np.array(profiles)
-            return matrix
+        model = gp.Model('solveLongitudinallyObservedPerfectPhylogeny')
+        model.setParam('TimeLimit', self.worklimit)
 
-        def get_subtree_nodes(graph, node):
-            return nx.descendants(graph, node) | {node}
+        b = model.addVars(ncells, nclones, vtype=gp.GRB.BINARY, name='b')
+        tau = model.addVars(nclones, ntimepoints + 1, vtype=gp.GRB.BINARY, name='tau')
+        tau_pres = model.addVars(nclones, vtype=gp.GRB.BINARY, name='tau_pres')
+        tau_pred  = model.addVars(nclones, ntimepoints + 1, vtype=gp.GRB.BINARY, name='tau_pred')
+        gamma = model.addVars(nclones, nclones, vtype=gp.GRB.BINARY, name='gamma')
 
-        # Remove the subtree
-        def get_nodes_with_outdegree_to_node(G, n):
-            nodes = []
-            for node in G.nodes():
-                if G.has_edge(node, n):
-                    nodes.append(node)
-            return list(nodes)[0]
-
-        def perform_spr(graph, prune_node, regraft_node):
-            subtree_nodes = get_subtree_nodes(graph, prune_node)
-            new_graph = graph.copy()
-            
-            
-            par = get_nodes_with_outdegree_to_node(new_graph, prune_node)
-            new_graph.remove_edge(par, prune_node)
-            new_graph.add_edge(regraft_node, prune_node)
-
-
-            return new_graph
-
-        def generate_all_spr_trees(graph):
-            spr_trees = []
-            nodes = list(graph.nodes())
-
-            for prune_node in nodes:
-                if prune_node != "root":
-                    for regraft_node in nodes:
-                        if prune_node != regraft_node:
-                            if regraft_node not in get_subtree_nodes(graph, prune_node):
-                                new_tree = perform_spr(graph, prune_node, regraft_node)
-                                
-                                spr_trees.append(generate_perfect_phylogeny_matrix(new_tree))
-                
-            return spr_trees
-        
-        def ppm_to_tree(matrix):
-            matrix = np.unique(matrix, axis=0)
-            matrix = matrix[np.argsort(np.sum(matrix == 1, axis=1))]
-            root = ete3.Tree()
-            ancestral_chars = [c for c in range(matrix.shape[1]) if sum(matrix[:,c]) == 0]
-            poset = []
-            init_len = len(ancestral_chars)
-
-            while len(ancestral_chars) < matrix.shape[1]:
-                for char in range(matrix.shape[1]):
-                    if char not in ancestral_chars:
-                        for row in range(matrix.shape[0]):
-                            if matrix[row, char] == 1:
-                                if all([matrix[row, c] == 0 for c in range(matrix.shape[1]) if c != char and c not in ancestral_chars]):
-                                    all_anc = [c for c in ancestral_chars if matrix[row,c] == 1]
-                                    if len(all_anc) == 0:
-                                        d_anc = root
-                                    else:
-                                        d_anc = root.search_nodes(name=str(all_anc[-1]))[0]
-                                    
-                                    nchild = d_anc.add_child(name=str(char))
-                                    poset.append(char)
-                                    ancestral_chars.append(char)
-                                    break
-                
-                if len(ancestral_chars) == init_len:
-                    for char in range(matrix.shape[1]):
-                        if char not in ancestral_chars:
-                            for row in range(matrix.shape[0]):
-                                if matrix[row, char] == 1:
-                                    all_anc = [c for c in ancestral_chars if matrix[row,c] == 1]
-                                    if len(all_anc) == 0:
-                                        d_anc = root
-                                    else:
-                                        d_anc = root.search_nodes(name=str(all_anc[-1]))[0]
-
-                                    nchild = d_anc.add_child(name=str(char))
-                                    poset.append(char)
-                                    ancestral_chars.append(char)
-                                    break
-                
-                init_len = len(ancestral_chars)
-
-            return root
-        
-
-
-        def generate_all_spr_trees_sim(graph):
-            spr_trees = []
-            nodes = list(graph.nodes())
-
-            for prune_node in nodes:
-                for regraft_node in nodes:
-                    if prune_node != regraft_node:
-                        if regraft_node not in get_subtree_nodes(graph, prune_node):
-                            new_tree = perform_spr(graph, prune_node, regraft_node)
-                            spr_trees.append(generate_perfect_phylogeny_matrix(new_tree))
-                
-            return spr_trees
-        
-
-
-        # Function to recursively add nodes and edges to the NetworkX tree
-        nx_tree = nx.DiGraph()
-        def ete_to_nx(ete_node, parent=None):
-
-            # Add the current node
-            # If there's a parent, add an edge
-            if parent is not None:
-                if parent == "":
-                 nx_tree.add_edge("root", ete_node.name)
-                else:
-                    nx_tree.add_edge(parent, ete_node.name)
-            # Recursively process child nodes
-            for child in ete_node.children:
-                ete_to_nx(child, ete_node.name)
-            
-        def remove_duplicate_matrices(matrix_list):
-            """
-            Removes duplicate numpy matrices from a list.
-            
-            Args:
-                matrix_list (list): A list of numpy matrices.
-
-            Returns:
-                list: A list with duplicates removed.
-            """
-            unique_matrices = []
-            seen = set()
-            
-            for matrix in matrix_list:
-                # Convert matrix to a tuple of tuples for hashable comparison
-                matrix_tuple = tuple(map(tuple, matrix))
-                if matrix_tuple not in seen:
-                    seen.add(matrix_tuple)
-                    unique_matrices.append(matrix)
-            
-            return unique_matrices
-        
-        #original_matrix = generate_perfect_phylogeny_matrix(AML99_tree)
-        ete3_tree = ppm_to_tree(mutation_trees[0])
-        ete_to_nx(ete3_tree)
-        spr_trees = generate_all_spr_trees_sim(nx_tree)
-        
-        max_likelihood = -np.inf
-        best_solb = None
-        best_mutation_tree = None
-        prev_solution = None
-
-        mutation_tree = mutation_trees[0]
-        mutation_trees = [mutation_tree] #+ spr_trees
-
-        mutation_trees = remove_duplicate_matrices(mutation_trees)
-        compass_flag = False
-        #if compass_flag == False:
-            #compass_clones = pd.read_csv(f"../threshold_sweep/Phyllochron_COMPASS/AML-99_{self.z}_B.csv").values[:,1:]
-            #print(compass_clones)
-        
-        for mutation_tree1 in mutation_trees:
-            L = np.zeros((nclones, ncells))
-            if self.coeff_mat is not None:
-                for cell in range(ncells):
-                    #if compass_flag == False:
-                        #best_clone = compass_clones[cell]
-                        #best_clone = mutation_tree[np.argmax(self.compass_assignment[cell])].copy()
-                        #reads = self.df_total_readcounts.loc[cell].values
-                        #vreads = self.df_variant_readcounts.loc[cell].values
-
-                        #best_clone[reads <= 5] = -1
-                        #mask = (best_clone != -1)  # Create a mask where b is not -1
-                    for r in range(nclones):
-                        if self.compass_assignment is not None:
-                            if compass_flag == False and False:
-                                
-                                #if np.all((best_clone == 0) == (mutation_tree[r] == 0)) and np.all((best_clone == 1) == (mutation_tree[r] == 1)):
-                                if np.array_equal(best_clone[mask], mutation_tree1[r][mask]):
-                                    L[r][cell] = 0 #np.log(max(1e-50, self.compass_assignment[cell,r]))
-                                else:
-                                    L[r][cell] = -1 #1e55 * np.log(max(1e-50, self.compass_assignment[cell,r]))
-
-                            else:
-                                L[r][cell] = np.log(max(1e-50, self.compass_assignment[cell,r]))
-                        else:
-                            L[r][cell] = np.dot(self.coeff_mat[cell], mutation_tree1[r])
-            else:
-                for cell in range(ncells):
-                    for r in range(nclones):
-                        zero_elem = np.where(self.df_character_matrix.values[cell] == 0, 1, 0)
-                        one_elem = np.where(self.df_character_matrix.values[cell] == 1, 1, 0)
-                        L[r][cell] = self.fnweight * np.dot(zero_elem, mutation_tree1[r]) + self.fpweight * np.dot(one_elem, mutation_tree1[r])
-
-            pred_dict = defaultdict(list)
-            dir_pred = defaultdict(list)
-            for r in range(nclones):
-                min_dist = 100
-                cand_par = None
-                for r2 in range(nclones):
-                    if r != r2:
-                        if np.all(mutation_tree1[r][mutation_tree1[r2] == 1] == 1):
-                            distance = np.linalg.norm(mutation_tree1[r2] - mutation_tree1[r], ord=1)
-                            pred_dict[r].append((r2, distance))
-            
-
-            for k in pred_dict.keys():
-                pred_dict[k] = [x[0] for x in sorted(pred_dict[k], key=lambda x: x[1])]
-
-
-            model = gp.Model('solveLongitudinallyObservedPerfectPhylogeny')
-            model.setParam('TimeLimit', self.worklimit)
-            
-            b = model.addVars(ncells, nclones, vtype=gp.GRB.BINARY, name='b')
-            tau = model.addVars(nclones, ntimepoints + 1, vtype=gp.GRB.BINARY, name='tau')
-            tau_pres = model.addVars(nclones, vtype=gp.GRB.BINARY, name='tau_pres')
-            tau_pred  = model.addVars(nclones, ntimepoints + 1, vtype=gp.GRB.BINARY, name='tau_pred')
-            gamma = model.addVars(nclones, nclones, vtype=gp.GRB.BINARY, name='gamma')
-
-
-            # Initialize Trivially Longitudinally Observed Assignment
-
-            if prev_solution is not None:
-                for i in range(ncells):
-                    b[i,0].Start = prev_solution["b"][i,0]
-                    for j in range(1,nclones):
-                        b[i,j].Start = prev_solution["b"][i,j]
-                for t in range(ntimepoints):
-                    tau[0,t + 1].Start = prev_solution["tau"][0,t]
-                    tau_pred[0,t + 1].Start = prev_solution["tau_pred"][0,t]
-                    for j in range(1,nclones):
-                        tau[j,t + 1].Start = prev_solution["tau"][j,t]
-                        tau_pred[j,t + 1].Start = prev_solution["tau_pred"][j,t]
-            else:
-                for i in range(ncells):
-                    b[i,0].Start = 1
-                    for j in range(1,nclones):
-                        b[i,j].Start = 0
-
-                for j in range(nclones):
-                    tau[j,0].Start = 0
-                    tau_pred[j,0].Start = 0
-
-                for t in range(ntimepoints):
-                    tau[0,t + 1].Start = 1
-                    tau_pred[0,t + 1].Start = 1
-                    
-                    for j in range(1,nclones):
-                        tau[j,t + 1].Start = 0
-                        tau_pred[j,t + 1].Start = 0
-
-            #########################
-
-
+        # Warm start: the previous tree's solution if it has the same shape,
+        # otherwise every cell in the normal clone.
+        if start is not None and start["b"].shape == (ncells, nclones):
             for i in range(ncells):
-                assignment_cons = gp.LinExpr()
                 for j in range(nclones):
-                    assignment_cons += b[i,j]
-                    model.addConstr(tau[j,0] == 0)
-                    model.addConstr(tau_pred[j,0] == 0)
-
-                model.addConstr(assignment_cons == 1)
-
+                    b[i,j].Start = start["b"][i,j]
             for t in range(ntimepoints):
                 for j in range(nclones):
-                    c_t_sum = gp.LinExpr()
-                    for cell in self.timepoint_cell_map[t]:
-                        c_t_sum += b[cell,j]
-                    if self.threshold == 1:
-                        model.addConstr(c_t_sum >= tau[j,t + 1])
-                    else:
-                        model.addConstr(c_t_sum >= int(self.threshold * self.sample_threshold[t]) * tau[j,t + 1])
-                        #model.addConstr(c_t_sum >= 10 * tau[j,t + 1])
+                    tau[j,t + 1].Start = start["tau"][j,t + 1]
+                    tau_pred[j,t + 1].Start = start["tau_pred"][j,t + 1]
+        else:
+            for i in range(ncells):
+                b[i,0].Start = 1
+                for j in range(1,nclones):
+                    b[i,j].Start = 0
 
             for j in range(nclones):
-                pres_bound = gp.LinExpr()
-                for t in range(ntimepoints):
-                    u_bound = gp.LinExpr()
-                    for i in self.timepoint_cell_map[t]:
-                        u_bound += b[i,j]
-                        pres_bound += b[i,j]
-                        # tau_pres is clone j present
-                        model.addConstr(tau[j,t+1] >= b[i,j])
-                        model.addConstr(tau_pres[j] >= b[i,j])
-                    model.addConstr(tau[j,t + 1] <= u_bound)
-                model.addConstr(tau_pres[j] <= pres_bound)
-                    
-            if self.iscloneConstrained == True:
-                pres_sum = gp.LinExpr()
-                for j in range(nclones):
-                    pres_sum += tau_pres[j]
-                model.addConstr(pres_sum == int(self.z))
+                tau[j,0].Start = 0
+                tau_pred[j,0].Start = 0
 
+            for t in range(ntimepoints):
+                tau[0,t + 1].Start = 1
+                tau_pred[0,t + 1].Start = 1
 
-            if self.run_pp == False:
-                # Permanent extinction condition
-                # tau[j,t] indicates if clone j is present at time t
-                for t1 in range(ntimepoints - 2):
-                    for t2 in range(t1 + 1, ntimepoints - 1):
-                        for t3 in range(t2 + 1, ntimepoints):
-                            for j in range(nclones):
-                                model.addConstr(tau[j,t1 + 1] + (1 - tau[j,t2 + 1]) + tau[j,t3 + 1] <= 2)
-                
-                # tau_pred initialization 
-                for t in range(ntimepoints):
-                    for j in range(nclones):
-                        pred_cons = gp.LinExpr()
-                        for pred in pred_dict[j]:
-                            model.addConstr(tau_pred[j,t + 1] <= tau[pred,t + 1] + (1 - gamma[j, pred]))
-                            model.addConstr(tau_pred[j,t + 1] >= tau[pred,t + 1] - (1-gamma[j, pred]))
+                for j in range(1,nclones):
+                    tau[j,t + 1].Start = 0
+                    tau_pred[j,t + 1].Start = 0
 
-                            pred_cons += tau[pred,t + 1]
-                        model.addConstr(tau_pred[j,t + 1] <= pred_cons)
+        for i in range(ncells):
+            assignment_cons = gp.LinExpr()
+            for j in range(nclones):
+                assignment_cons += b[i,j]
+                model.addConstr(tau[j,0] == 0)
+                model.addConstr(tau_pred[j,0] == 0)
 
-                # gamma construction
-                for i in range(nclones):
-                    for j in range(nclones):
-                        if j not in pred_dict[i]:
-                            model.addConstr(gamma[i,j] == 0)
+            model.addConstr(assignment_cons == 1)
 
-                for i in range(nclones):
-                    gamma_cons = gp.LinExpr()
-                    presence_cons = gp.LinExpr()
-                    for j in pred_dict[i]:
-                        gamma_cons += gamma[i,j]
-                        presence_cons += tau_pres[j]
-                        model.addConstr(gamma[i,j] <= tau_pres[j])
-                    
-                    model.addConstr(gamma_cons <= presence_cons)
-                    for j in pred_dict[i]:
-                        model.addConstr(gamma_cons >= tau_pres[j])
+        for t in range(ntimepoints):
+            for j in range(nclones):
+                c_t_sum = gp.LinExpr()
+                for cell in self.timepoint_cell_map[t]:
+                    c_t_sum += b[cell,j]
+                if self.threshold == 1:
+                    model.addConstr(c_t_sum >= tau[j,t + 1])
+                else:
+                    model.addConstr(c_t_sum >= int(self.threshold * self.sample_threshold[t]) * tau[j,t + 1])
 
-                    for k in range(len(pred_dict[i])):
-                        for k_prime in range(0, k):
-                            model.addConstr(gamma[i,pred_dict[i][k]] <= 1 - tau_pres[pred_dict[i][k_prime]])
-                
-                for t1 in range(ntimepoints - 1):
-                    for t2 in range(t1, ntimepoints - 1):
+        for j in range(nclones):
+            pres_bound = gp.LinExpr()
+            for t in range(ntimepoints):
+                u_bound = gp.LinExpr()
+                for i in self.timepoint_cell_map[t]:
+                    u_bound += b[i,j]
+                    pres_bound += b[i,j]
+                    # tau_pres is clone j present
+                    model.addConstr(tau[j,t+1] >= b[i,j])
+                    model.addConstr(tau_pres[j] >= b[i,j])
+                model.addConstr(tau[j,t + 1] <= u_bound)
+            model.addConstr(tau_pres[j] <= pres_bound)
+
+        if self.iscloneConstrained == True:
+            pres_sum = gp.LinExpr()
+            for j in range(nclones):
+                pres_sum += tau_pres[j]
+            model.addConstr(pres_sum == int(self.z))
+
+        if self.run_pp == False:
+            # Permanent extinction condition
+            # tau[j,t] indicates if clone j is present at time t
+            for t1 in range(ntimepoints - 2):
+                for t2 in range(t1 + 1, ntimepoints - 1):
+                    for t3 in range(t2 + 1, ntimepoints):
                         for j in range(nclones):
-                            model.addConstr(tau[j, t1 + 1] + (1 - tau_pred[j, t2 + 1]) + tau_pred[j, t2 + 2] <= 2)
-                            model.addConstr(tau_pred[j, t1 + 1] + (1 - tau_pred[j, t1 + 2]) + (1 - tau[j, t2 + 1]) + tau[j, t2 + 2] <= 3)
-            obj_sum = gp.LinExpr()
+                            model.addConstr(tau[j,t1 + 1] + (1 - tau[j,t2 + 1]) + tau[j,t3 + 1] <= 2)
 
-            for i in range(ncells):
+            # tau_pred[j,t]: is clone j's nearest present ancestor present at time t
+            for t in range(ntimepoints):
                 for j in range(nclones):
-                    obj_sum += L[j, i] * b[i,j]
+                    pred_cons = gp.LinExpr()
+                    for pred in pred_dict[j]:
+                        model.addConstr(tau_pred[j,t + 1] <= tau[pred,t + 1] + (1 - gamma[j, pred]))
+                        model.addConstr(tau_pred[j,t + 1] >= tau[pred,t + 1] - (1-gamma[j, pred]))
 
-            
-            model.setObjective(obj_sum, gp.GRB.MAXIMIZE)
-            
-            model.setParam(gp.GRB.Param.Threads, self.threads)
-            model.setParam(gp.GRB.Param.Method, 4)
-            
-            model.setParam(gp.GRB.Param.FeasibilityTol, 1e-6)
-            model.setParam(gp.GRB.Param.IntFeasTol, 1e-6)
-            model.setParam(gp.GRB.Param.OptimalityTol, 1e-6)
-            
-            model.optimize()
-            solb = np.rint(np.reshape(list(model.getAttr('x', b).values()), (ncells, nclones)))
-            soltau = np.rint(np.reshape(list(model.getAttr('x', tau).values()), (nclones, ntimepoints + 1)))
-            soltaupred = np.rint(np.reshape(list(model.getAttr('x', tau_pred).values()), (nclones, ntimepoints + 1)))
-            solgamma = np.rint(np.reshape(list(model.getAttr('x', gamma).values()), (nclones, nclones)))
-            soltaupres = np.rint(np.reshape(list(model.getAttr('x', tau_pres).values()), (nclones)))
-            
-            print(soltau)
-            print(pred_dict)
-            prev_solution = {"b": solb, "tau": soltau, "tau_pred": soltaupred}
+                        pred_cons += tau[pred,t + 1]
+                    model.addConstr(tau_pred[j,t + 1] <= pred_cons)
 
-            self.likelihood = model.ObjVal
-            if self.likelihood > max_likelihood:
-                best_solb = solb
-                best_mutation_tree = mutation_tree1
-                max_likelihood = self.likelihood
+            # gamma construction
+            for i in range(nclones):
+                for j in range(nclones):
+                    if j not in pred_dict[i]:
+                        model.addConstr(gamma[i,j] == 0)
 
+            for i in range(nclones):
+                gamma_cons = gp.LinExpr()
+                presence_cons = gp.LinExpr()
+                for j in pred_dict[i]:
+                    gamma_cons += gamma[i,j]
+                    presence_cons += tau_pres[j]
+                    model.addConstr(gamma[i,j] <= tau_pres[j])
 
-        #print(solgamma)
-        #print(soltau)
+                model.addConstr(gamma_cons <= presence_cons)
+                for j in pred_dict[i]:
+                    model.addConstr(gamma_cons >= tau_pres[j])
 
-        #print(soltaupred)
+                for k in range(len(pred_dict[i])):
+                    for k_prime in range(0, k):
+                        model.addConstr(gamma[i,pred_dict[i][k]] <= 1 - tau_pres[pred_dict[i][k_prime]])
 
+            # A clone's first timepoint must fall within its nearest present
+            # ancestor's lifespan. 'theorem' (Theorem 4.2, the default) requires
+            # first(child) <= last(ancestor); 'definitions' (the preprint's
+            # definitions and printed MILP) also allows first(child) = last(ancestor) + 1.
+            child_start_offset = 0 if self.longitudinal_rule == 'theorem' else 1
+            for t1 in range(ntimepoints - 1):
+                for t2 in range(t1, ntimepoints - 1):
+                    for j in range(nclones):
+                        model.addConstr(tau[j, t1 + 1] + (1 - tau_pred[j, t2 + 1]) + tau_pred[j, t2 + 2] <= 2)
+                        if t2 >= t1 + child_start_offset:
+                            model.addConstr(tau_pred[j, t1 + 1] + (1 - tau_pred[j, t1 + 2]) + (1 - tau[j, t2 + 1]) + tau[j, t2 + 2] <= 3)
+        obj_sum = gp.LinExpr()
 
-        """
+        for i in range(ncells):
+            for j in range(nclones):
+                obj_sum += L[j, i] * b[i,j]
 
-        max_likelihood = -np.inf
-        best_solb = None
-        best_mutation_tree = None
+        model.setObjective(obj_sum, gp.GRB.MAXIMIZE)
+
+        model.setParam(gp.GRB.Param.Threads, self.threads)
+        model.setParam(gp.GRB.Param.Method, 4)
+
+        model.setParam(gp.GRB.Param.FeasibilityTol, 1e-6)
+        model.setParam(gp.GRB.Param.IntFeasTol, 1e-6)
+        model.setParam(gp.GRB.Param.OptimalityTol, 1e-6)
+        if self.mip_gap is not None:
+            model.setParam(gp.GRB.Param.MIPGap, self.mip_gap)
+
+        model.optimize()
+        _check_solve_status(model)
+        self.solve_statuses.append(model.Status)
+        solb = np.rint(np.reshape(list(model.getAttr('x', b).values()), (ncells, nclones)))
+        soltau = np.rint(np.reshape(list(model.getAttr('x', tau).values()), (nclones, ntimepoints + 1)))
+        soltaupred = np.rint(np.reshape(list(model.getAttr('x', tau_pred).values()), (nclones, ntimepoints + 1)))
+
+        return model.ObjVal, {"b": solb, "tau": soltau, "tau_pred": soltaupred}
+
+    def solveML_LA(self):
+        ncells = int(self.ncells)
+
+        searching = self.brute_force or self.spr_search
+        if searching and self.compass_assignment is not None:
+            raise ValueError("--brute-force-search and --spr-search can't be combined with "
+                             "--compass-assignment, whose likelihoods belong to the input tree's clones")
+
+        # Trees to score: the input tree, plus every enumerated topology for
+        # --brute-force-search.
+        candidates = [np.asarray(self.mutation_tree)]
+        if self.brute_force:
+            candidates += _enumerate_topologies(int(self.nmutations))
+        candidates = _remove_duplicate_matrices(candidates)
+
         prev_solution = None
-        params = (self.nclones, self.ncells, self.ntimepoints, self)
+        best = None  # (objective, solution, tree)
+        for tree in candidates:
+            obj, sol = self._solve_fixed_tree(tree, start=prev_solution)
+            prev_solution = sol
+            if best is None or obj > best[0]:
+                best = (obj, sol, tree)
 
-        with ProcessPoolExecutor() as executor:
-            futures = {executor.submit(solveLongitudinallyObservedPerfectPhylogeny.process_mutation_tree, tree, params): tree for tree in mutation_trees}
+        # --spr-search: hill-climb from the best tree so far. Score every 1-SPR
+        # neighbour, move to the best one while it improves the likelihood, and
+        # stop after spr_max_iter moves.
+        if self.spr_search:
+            current = best
+            for iteration in range(self.spr_max_iter):
+                improved = None
+                for tree in _spr_neighbours(current[2]):
+                    obj, sol = self._solve_fixed_tree(tree, start=prev_solution)
+                    prev_solution = sol
+                    if obj > (improved[0] if improved is not None else current[0]) + 1e-6:
+                        improved = (obj, sol, tree)
+                if improved is None:
+                    break
+                current = improved
+                print(f"SPR move {iteration + 1}: log-likelihood {current[0]:.4f}", file=sys.stderr)
+            if current[0] > best[0]:
+                best = current
 
-            for future in futures:
-                likelihood, sol, mutation_tree = future.result()
-                if likelihood > max_likelihood:
-                    max_likelihood = likelihood
-                    best_solb = sol["b"]
-                    best_mutation_tree = mutation_tree
-        
-        """
+        max_likelihood, best_solution, best_mutation_tree = best
+        best_solb = best_solution["b"]
         self.likelihood = max_likelihood
-        
+        self.best_mutation_tree = best_mutation_tree
+        nclones = best_solb.shape[1]
 
-        vals_dict = defaultdict(int)
+        if searching and self.prefix is not None:
+            pd.DataFrame(best_mutation_tree.astype(int), columns=self.mutation_list).to_csv(
+                f'{self.prefix}_selected_mutation_tree.csv', sep='\t', index=False)
+
         sol = np.zeros((self.ncells, self.nmutations))
         for i in range(ncells):
             for j in range(nclones):
                 if best_solb[i,j] > 0:
                     sol[i] = best_mutation_tree[j]
-                    vals_dict[str(j) + "-t" + str(self.timepoints[i])] += 1
         if self.df_character_matrix is not None:
             df_solb = pd.DataFrame(sol, index = self.df_character_matrix.index, columns = self.df_character_matrix.columns, dtype=int)
         else:
@@ -705,13 +486,9 @@ class solveLongitudinallyObservedPerfectPhylogeny():
 
         self.solB = df_solb
         self.solT_mut, self.solT_cell = solveLongitudinallyObservedPerfectPhylogeny.generate_perfect_phylogeny(df_solb, self.prefix, self.timepoints)
-        
 
-        sol = df_solb.values
-        tsol = np.hstack((sol, self.timepoints.reshape(-1, 1)))
-        
         return
-        
+
     def writeSolution(self, fname):
         if self.solB is not None:
             self.solB.to_csv(fname)
@@ -762,7 +539,8 @@ class solveLongitudinallyObservedPerfectPhylogeny():
 
 
         curr_mapping = 0
-        for cell_id, row in df_binary.iterrows():
+        # timepoints is positional; cell labels need not be 0..n-1
+        for cell_pos, (cell_id, row) in enumerate(df_binary.iterrows()):
             if cell_id == 'root':
                 continue
 
@@ -796,7 +574,7 @@ class solveLongitudinallyObservedPerfectPhylogeny():
             solT_cell.add_edge(curr_node, cell_id)
             if mapped_mutations[curr_node] not in clone_prev.keys():
                 clone_prev[mapped_mutations[curr_node]] = defaultdict(int)
-            clone_prev[mapped_mutations[curr_node]][timepoints[cell_id]] += 1
+            clone_prev[mapped_mutations[curr_node]][timepoints[cell_pos]] += 1
         
         df_clone_prev = pd.DataFrame.from_dict(clone_prev, orient="index")
         timepoint = []

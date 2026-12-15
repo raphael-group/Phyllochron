@@ -71,26 +71,30 @@ rule all:
       expand("method_input/AML-38_timepoints.csv"),
 
       # Phyllochron
+      # Preprint result for AML-99: COMPASS likelihood, --threshold 0.001, no fixed
+      # clone count (rule phyllochron_compass_AML_99)
+      expand("Phyllochron_COMPASS/AML-99_B.csv"),
+      # Secondary for AML-99: beta-binomial likelihood, with and without longitudinal constraints
+      expand("Phyllochron/AML-99_B.csv"),
+      expand("Phyllochron_PP/AML-99_B.csv"),
+
+      # Not in the preprint
 #expand("Phyllochron/AML-63_B.csv"),
       expand("Phyllochron/AML-97_B.csv"),
       expand("Phyllochron_PP/AML-97_B.csv"),
-
-      expand("Phyllochron/AML-99_B.csv"),
-      expand("Phyllochron_PP/AML-99_B.csv"),
-      expand("Phyllochron_COMPASS/AML-99_B.csv"),
 
       expand("Phyllochron/AML-88_B.csv"),
       expand("Phyllochron_PP/AML-88_B.csv"),
 
 #expand("Phyllochron/AML-38_B.csv"),
 
-      # Phyllochron w/ COMPASS likelihood
+      # Phyllochron w/ COMPASS assignment probabilities, PP mode (not in the preprint)
 #expand("Phyllochron_COMPASS/AML-63_B.csv"),
 #expand("Phyllochron_COMPASS/AML-97_B.csv"),
 #expand("Phyllochron_COMPASS/AML-88_B.csv"),
 #expand("Phyllochron_COMPASS/AML-38_B.csv"),
 
-      # Phyllochron w/ COMPASS assignment probs
+      # Phyllochron w/ COMPASS assignment probs (not in the preprint)
 #expand("Phyllochron_Probs/AML-63_B.csv"),
 #expand("Phyllochron_Probs/AML-97_B.csv"),
         #expand("Phyllochron_Probs/AML-99_B.csv"),
@@ -107,8 +111,6 @@ rule all:
       expand("COMPASS/AML-99_nodes_genotypes.tsv"), 
       expand("COMPASS/AML-88_nodes_genotypes.tsv"), 
       expand("COMPASS/AML-38_nodes_genotypes.tsv"),
-
-      expand("Phyllochron_COMPASS/AML-99_B.csv"),
 rule preprocess_loom_files_AML_63:
   params:
         t=5,
@@ -369,6 +371,7 @@ rule generate_method_input_AML_38:
 
 
 
+# Not in the preprint
 rule phyllochron_AML_63:
     input:
       total_reads="method_input/AML-63_total_readcounts.csv",
@@ -391,6 +394,7 @@ rule phyllochron_AML_63:
         " -o {params.output_prefix} -z {params.z} --threshold {params.threshold} -a {params.fp} -b {params.fn}"
         " 1> {log.std} 2> {log.err}"
 
+# Not in the preprint
 rule phyllochron_AML_97:
     input:
       total_reads="method_input/AML-97_total_readcounts.csv",
@@ -408,10 +412,11 @@ rule phyllochron_AML_97:
     output:
       character_matrix="Phyllochron/AML-97_B.csv",
     shell:
-        "time a python ../../src/phyllochron.py -r {input.total_reads} -v {input.variant_reads} -t {input.timepoints} --mutation-tree {input.mutation_tree}"
+        "time python ../../src/phyllochron.py -r {input.total_reads} -v {input.variant_reads} -t {input.timepoints} --mutation-tree {input.mutation_tree}"
         " -o {params.output_prefix}  --threshold {params.threshold} -a {params.fp} -b {params.fn}"
         " 1> {log.std} 2> {log.err}"
 
+# Not in the preprint
 rule phyllochron_AML_97_pp:
     input:
       total_reads="method_input/AML-97_total_readcounts.csv",
@@ -433,6 +438,7 @@ rule phyllochron_AML_97_pp:
         " 1> {log.std} 2> {log.err}"
 
 
+# Secondary result for AML-99: beta-binomial likelihood
 rule phyllochron_AML_99:
     input:
       total_reads="method_input/AML-99_total_readcounts.csv",
@@ -453,6 +459,7 @@ rule phyllochron_AML_99:
         " -o {params.output_prefix} --threshold 0.001 -a {params.fp} -b {params.fn}"
         " 1> {log.std} 2> {log.err}"
 
+# Secondary result for AML-99: beta-binomial likelihood without longitudinal constraints
 rule phyllochron_AML_99_pp:
     input:
       total_reads="method_input/AML-99_total_readcounts.csv",
@@ -475,6 +482,7 @@ rule phyllochron_AML_99_pp:
 
 
 
+# Not in the preprint
 rule phyllochron_AML_88:
     input:
       total_reads="method_input/AML-88_total_readcounts.csv",
@@ -497,6 +505,7 @@ rule phyllochron_AML_88:
         " -o {params.output_prefix} --threshold 0.001 -a {params.fp} -b {params.fn}"
         " 1> {log.std} 2> {log.err}"
 
+# Not in the preprint
 rule phyllochron_AML_88_pp:
     input:
       total_reads="method_input/AML-88_total_readcounts.csv",
@@ -521,6 +530,7 @@ rule phyllochron_AML_88_pp:
 
 
 
+# Not in the preprint
 rule phyllochron_AML_38:
     input:
       total_reads="method_input/AML-38_total_readcounts.csv",
@@ -546,6 +556,7 @@ rule phyllochron_AML_38:
 
 
 
+# Not in the preprint: COMPASS assignment probabilities in PP mode, not the COMPASS likelihood
 rule phyllochron_compass_AML_63:
     input:
       total_reads="method_input/AML-63_total_readcounts.csv",
@@ -568,6 +579,7 @@ rule phyllochron_compass_AML_63:
         " -o {params.output_prefix} --threshold {params.threshold} -a {params.fp} -b {params.fn} --run-pp True --compass-assignment {input.cell_assignment_probs}"
         " 1> {log.std} 2> {log.err}"
 
+# Not in the preprint: COMPASS assignment probabilities in PP mode, not the COMPASS likelihood
 rule phyllochron_compass_AML_97:
     input:
       total_reads="method_input/AML-97_total_readcounts.csv",
@@ -590,17 +602,19 @@ rule phyllochron_compass_AML_97:
         " -o {params.output_prefix} --threshold {params.threshold} -a {params.fp} -b {params.fn} --run-pp True --compass-assignment {input.cell_assignment_probs}"
         " 1> {log.std} 2> {log.err}"
 
+# Preprint result for AML-99: COMPASS likelihood (--run-compass-likelihood),
+# --threshold 0.001 and no fixed clone count. -a/-b don't enter the COMPASS likelihood.
+# This rule used to run COMPASS assignment probabilities in PP mode.
 rule phyllochron_compass_AML_99:
     input:
       total_reads="method_input/AML-99_total_readcounts.csv",
       variant_reads="method_input/AML-99_variant_readcounts.csv",
       timepoints="method_input/AML-99_timepoints.csv",
       mutation_tree="COMPASS/AML-99_nodes_genotypes.tsv",
-      cell_assignment_probs="COMPASS/AML-99_cellAssignmentProbs.tsv",
     params:
         fp=0.010,
         fn=0.077,
-        threshold=config['cell_parameter'],
+        threshold=0.001,
         output_prefix="Phyllochron_COMPASS/AML-99",
     log:
         std="Phyllochron_COMPASS/AML-99.log", 
@@ -609,9 +623,10 @@ rule phyllochron_compass_AML_99:
       character_matrix="Phyllochron_COMPASS/AML-99_B.csv",
     shell:
         "time python ../../src/phyllochron.py -r {input.total_reads} -v {input.variant_reads} -t {input.timepoints} --mutation-tree {input.mutation_tree}"
-        " -o {params.output_prefix} --threshold 1 -a {params.fp} -b {params.fn} --run-pp True --compass-assignment {input.cell_assignment_probs}"
+        " -o {params.output_prefix} --threshold {params.threshold} -a {params.fp} -b {params.fn} --run-compass-likelihood True"
         " 1> {log.std} 2> {log.err}"
 
+# Not in the preprint: COMPASS assignment probabilities in PP mode, not the COMPASS likelihood
 rule phyllochron_compass_AML_88:
     input:
       total_reads="method_input/AML-88_total_readcounts.csv",
@@ -634,6 +649,7 @@ rule phyllochron_compass_AML_88:
         " -o {params.output_prefix} --threshold {params.threshold} -a {params.fp} -b {params.fn} --run-pp True --compass-assignment {input.cell_assignment_probs}"
         " 1> {log.std} 2> {log.err}"
 
+# Not in the preprint: COMPASS assignment probabilities in PP mode, not the COMPASS likelihood
 rule phyllochron_compass_AML_38:
     input:
       total_reads="method_input/AML-38_total_readcounts.csv",
@@ -659,6 +675,7 @@ rule phyllochron_compass_AML_38:
 
 
 
+# Not in the preprint
 rule phyllochron_probs_AML_63:
     input:
       total_reads="method_input/AML-63_total_readcounts.csv",
@@ -682,6 +699,7 @@ rule phyllochron_probs_AML_63:
         " -o {params.output_prefix} -z {params.z} --threshold {params.threshold} -a {params.fp} -b {params.fn} --compass-assignment {input.cell_assignment_probs}"
         " 1> {log.std} 2> {log.err}"
 
+# Not in the preprint
 rule phyllochron_probs_AML_97:
     input:
       total_reads="method_input/AML-97_total_readcounts.csv",
@@ -705,6 +723,7 @@ rule phyllochron_probs_AML_97:
         " -o {params.output_prefix} -z {params.z} --threshold {params.threshold} -a {params.fp} -b {params.fn} --compass-assignment {input.cell_assignment_probs}"
         " 1> {log.std} 2> {log.err}"
 
+# Not in the preprint
 rule phyllochron_probs_AML_99:
     input:
       total_reads="method_input/AML-99_total_readcounts.csv",
@@ -728,6 +747,7 @@ rule phyllochron_probs_AML_99:
         " -o {params.output_prefix} -z {params.z} --threshold {params.threshold} -a {params.fp} -b {params.fn} --compass-assignment {input.cell_assignment_probs}"
         " 1> {log.std} 2> {log.err}"
 
+# Not in the preprint
 rule phyllochron_probs_AML_88:
     input:
       total_reads="method_input/AML-88_total_readcounts.csv",
@@ -751,6 +771,7 @@ rule phyllochron_probs_AML_88:
         " -o {params.output_prefix} -z {params.z} --threshold {params.threshold} -a {params.fp} -b {params.fn} --compass-assignment {input.cell_assignment_probs}"
         " 1> {log.std} 2> {log.err}"
 
+# Not in the preprint
 rule phyllochron_probs_AML_38:
     input:
       total_reads="method_input/AML-38_total_readcounts.csv",
@@ -912,3 +933,29 @@ rule compass_AML_38:
       " 1> {log.std} 2> {log.err}"
 
 
+# Likelihood-ratio test of the longitudinal constraints for AML-99, with the
+# preprint rule's settings and MIP gap 0. Not in rule all (it solves
+# 2 x (1 + replicates) MILPs); run it with
+#   snakemake -j1 LRT/AML-99_lrt_summary.csv
+# To split it across jobs, see python ../../src/phyllochron_lrt.py -h.
+rule lrt_AML_99:
+    input:
+      total_reads="method_input/AML-99_total_readcounts.csv",
+      variant_reads="method_input/AML-99_variant_readcounts.csv",
+      timepoints="method_input/AML-99_timepoints.csv",
+      mutation_tree="COMPASS/AML-99_nodes_genotypes.tsv",
+    params:
+        threshold=0.001,
+        replicates=100,
+        seed=0,
+        output_prefix="LRT/AML-99",
+    log:
+        std="LRT/AML-99.log",
+        err="LRT/AML-99.err.log",
+    output:
+      summary="LRT/AML-99_lrt_summary.csv",
+    shell:
+        "time python ../../src/phyllochron_lrt.py -r {input.total_reads} -v {input.variant_reads} -t {input.timepoints} --mutation-tree {input.mutation_tree}"
+        " -o {params.output_prefix} --threshold {params.threshold} --run-compass-likelihood True --mip-gap 0"
+        " --replicates {params.replicates} --seed {params.seed}"
+        " 1> {log.std} 2> {log.err}"
